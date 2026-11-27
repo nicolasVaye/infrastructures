@@ -1,0 +1,4 @@
+#!/bin/sh
+# pre-push: run the fast quality gate (compile + i18n + pytest, ~1 min).
+# Bypass with `git push --no-verify` when the change is work-in-progress.
+exec make check

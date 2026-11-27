@@ -279,8 +279,15 @@ def content() -> None:
             session_id = sid
 
             async def _kick(sid_: str = session_id) -> None:
+                # Human-readable confirm: user + browser/OS + IP, never the
+                # raw session id (meaningless to the admin).
+                s = state['data'].get(sid_) or {}
+                detail = ', '.join(
+                    x for x in (_ua_summary(s.get('user_agent')),
+                                s.get('ip')) if x) or s.get('client') or '—'
                 confirmed = await confirm_dialog(
-                    t('sessions.kick_confirm').format(sid=sid_[:8]),
+                    t('sessions.kick_confirm').format(
+                        user=s.get('username') or '?', detail=detail),
                     title=t('sessions.kick_title'), danger=True,
                 )
                 if not confirmed:
@@ -289,6 +296,9 @@ def content() -> None:
                     with get_session() as api:
                         api.delete(f'/sessions/{sid_}')
                 except Exception as exc:  # noqa: BLE001
+                    from components.elevation import handle_write_error
+                    if handle_write_error(exc):
+                        return
                     await info_dialog(str(exc), title=t('sessions.not_possible'), danger=True)
                     return
                 notify(t('sessions.revoked'), type='warning')

@@ -14,7 +14,7 @@ from nicegui.testing import User
 
 async def test_app_requires_login(user: User) -> None:
     await user.open('/')
-    await user.should_see('Infrastructure Login')
+    await user.should_see('Infrastructures Login')
 
 
 async def test_login_page_renders(user: User) -> None:

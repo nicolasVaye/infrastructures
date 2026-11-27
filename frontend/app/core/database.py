@@ -70,6 +70,40 @@ def sync_tokens_to_storage(client: SyncClient) -> None:
     storage['refresh_token'] = client._refresh_token
 
 
+# -- per-user UI preferences --------------------------------------------------
+# UI state (sidebar width, dcim splitter widths, plan height, carte/plan
+# toggle choice...) lives in app.storage.user for instant reads AND is
+# mirrored to the backend JSON blob (users.ui_prefs via /me/ui-prefs) so
+# it survives a logout or a new browser.
+
+def set_ui_pref(key: str, value) -> None:
+    """Persist one UI preference: local session storage (this tab, now)
+    + backend JSON blob (all future sessions of this user). A backend
+    failure only drops the durable copy — the local one still applies."""
+    app.storage.user[key] = value
+    try:
+        make_client().put('/me/ui-prefs', json={key: value})
+    except Exception as exc:  # noqa: BLE001 — offline/backend down: local copy wins
+        logger.debug(f"ui_pref {key!r} not mirrored to backend: {exc}")
+
+
+def load_ui_prefs() -> None:
+    """Merge the backend-stored UI prefs into app.storage.user (backend
+    wins — it is the durable copy, possibly changed from another browser).
+    Runs once per session, only when authenticated."""
+    storage = app.storage.user
+    if not storage.get('authenticated', False) or storage.get('_ui_prefs_loaded'):
+        return
+    try:
+        prefs = (make_client().get('/me/ui-prefs') or {}).get('prefs') or {}
+    except Exception as exc:  # noqa: BLE001 — offline: keep local values
+        logger.debug(f"ui prefs not loaded from backend: {exc}")
+        return
+    storage['_ui_prefs_loaded'] = True
+    for key, value in prefs.items():
+        storage[key] = value
+
+
 @contextmanager
 def get_session() -> Iterator[ApiSession]:
     """Yield an API session, persisting refreshed tokens on exit."""

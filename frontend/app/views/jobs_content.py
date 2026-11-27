@@ -209,6 +209,9 @@ def content() -> None:
                                                     with get_session() as api:
                                                         api.post(f'/jobs/{job_id}/cancel')
                                                 except Exception as exc:
+                                                    from components.elevation import handle_write_error
+                                                    if handle_write_error(exc):
+                                                        return
                                                     await info_dialog(
                                                         str(getattr(exc, 'detail', exc)),
                                                         title=t('jobs.not_possible'), danger=True)
@@ -311,8 +314,18 @@ def content() -> None:
                         'text-xs text-faint font-mono truncate').style('width: 110px;')
 
                     def _patch(sc_: dict = sc, **changes) -> None:
-                        with get_session() as api:
-                            api.patch(f"/schedules/{sc_['id']}", json=changes)
+                        try:
+                            with get_session() as api:
+                                api.patch(f"/schedules/{sc_['id']}", json=changes)
+                        except Exception as exc:
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
+                            notify(str(getattr(exc, 'detail', exc)), type='negative')
+                            return
                         schedules_panel.refresh()
                         board.refresh()
 
@@ -363,6 +376,9 @@ def content() -> None:
                                     with get_session() as api:
                                         api.patch(f"/schedules/{sc_['id']}", json=changes)
                                 except Exception as exc:
+                                    from components.elevation import handle_write_error
+                                    if handle_write_error(exc):
+                                        return
                                     await info_dialog(str(getattr(exc, 'detail', exc)),
                                                       title=t('jobs.not_possible'), danger=True)
                                     return
@@ -383,8 +399,15 @@ def content() -> None:
                             title=t('jobs.delete_schedule_title'), danger=True)
                         if not confirmed:
                             return
-                        with get_session() as api:
-                            api.delete(f"/schedules/{sc_['id']}")
+                        try:
+                            with get_session() as api:
+                                api.delete(f"/schedules/{sc_['id']}")
+                        except Exception as exc:
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
+                            notify(str(getattr(exc, 'detail', exc)), type='negative')
+                            return
                         notify(t('jobs.schedule_deleted'), type='warning')
                         schedules_panel.refresh()
 

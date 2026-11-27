@@ -1,0 +1,165 @@
+# CI — Gitea Actions (syntaxe compatible GitHub Actions, dossier canonique
+# .gitea/workflows/ ; l'ancien .github/workflows/ci.yml a été supprimé).
+#
+# Deux jobs :
+#   quality — compileall + i18n + ruff + pytest (rapide, aucune dépendance)
+#   e2e     — démarre la stack compose SANS Keycloak, installe Playwright
+#             chromium et joue la suite E2E COMPLÈTE (~30 min) à chaque
+#             push/PR et workflow_dispatch (plus de mode smoke).
+#
+# ⚠ PRÉREQUIS RUNNER (act_runner) — le job e2e exige que l'environnement
+#   d'exécution du job fournisse :
+#     1. `docker` + plugin `docker compose` v2.24+ (le tag !override de
+#        compose.ci.yaml exige ≥ 2.24) et le droit de lancer des conteneurs ;
+#     2. un chemin réseau vers les ports PUBLIÉS de la stack : le job
+#        détecte lui-même l'hôte joignable (localhost pour un exécuteur
+#        host, la passerelle par défaut pour un docker executor — les
+#        ports 0.0.0.0 de compose.ci.yaml écoutent dessus). Aucune
+#        config network_mode: host requise ; en revanche le job doit
+#        partager le MÊME daemon Docker que compose (socket monté) ;
+#     3. `apt-get` utilisable (playwright install --with-deps).
+#   Si ni localhost ni la passerelle ne répondent (ex. DinD isolé),
+#   le job échoue à l'étape "Find the reachable host" avec un message
+#   explicite — config du runner à adapter dans ce cas.
+#
+# En local, les MÊMES commandes : `make gate` (check + smoke) ou
+# `make gate-full` (check + 12 scénarios) contre une stack déjà lancée.
+
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  quality:
+    name: Lint + compile + i18n + tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # astral-sh/setup-uv@v4 failed on the self-hosted Gitea runner
+      # (exitcode 1: a Node-based third-party action that also hits the
+      # GitHub API for the latest uv release). The official standalone
+      # installer does the same job with no action layer at all.
+      - name: Install uv (standalone installer)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Byte-compile every package (syntax gate)
+        run: >-
+          uv run --no-project --python 3.12 --
+          python -m compileall -q backend/app frontend/app shared/src
+
+      - name: i18n completeness check (en/de/fr, no duplicates)
+        run: uv run --no-project --python 3.12 -- python scripts/check_i18n.py
+
+      - name: Install backend + dev dependencies
+        working-directory: backend
+        run: uv sync --extra dev
+
+      - name: Ruff (backend)
+        # Pinned: a new major could widen the default rule set again and
+        # turn the gate red overnight (0.17 did). Bump deliberately.
+        run: uvx ruff@0.17.3 check backend
+
+      - name: Backend tests (SQLite, in-process)
+        working-directory: backend
+        run: uv run pytest -q
+        env:
+          INSECURE_DEV: "1"
+          JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
+
+  e2e:
+    name: E2E against the real stack (Playwright)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv (standalone installer)
+        run: |
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Playwright chromium (with OS deps)
+        run: uv run --with playwright -- python -m playwright install chromium --with-deps
+
+      # The fail-fast bootstrap refuses weak/placeholder secrets, so the CI
+      # job generates real ones — the CI database is disposable, nothing to
+      # protect. The admin password is generated too and handed to the E2E
+      # suite via E2E_PW.
+      - name: Generate CI .env (real secrets, disposable DB)
+        run: |
+          umask 137
+          pw="CI-e2e-$(openssl rand -hex 12)"
+          {
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "STORAGE_SECRET=$(openssl rand -hex 32)"
+            echo "SEED_ADMIN_PASSWORD=$pw"
+            echo "VAULT_MASTER_KEY=$(head -c 32 /dev/urandom | base64 -w0)"
+            echo "UI_DEBUG=0"
+            # No mandatory 2FA in CI: the seed script and the E2E suite act
+            # as admin WITHOUT TOTP — with the default (1) every admin write
+            # answers 403 "Two-factor required" and `make seed-dcim` fails.
+            # test_2fa enrolls TOTP explicitly on the account itself, so the
+            # elevation flow is still covered. Same value as the local .env.
+            echo "ADMIN_2FA_REQUIRED=0"
+          } > .env
+          echo "E2E_PW=$pw" >> "$GITHUB_ENV"
+
+      - name: Build + start the stack (CI port override, wait for healthchecks)
+        run: COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml make up-core
+
+      # The job container's "localhost" is NOT the runner host: pick the
+      # first host that actually answers (localhost covers a host-mode
+      # executor, the default-route gateway covers the docker executor —
+      # published 0.0.0.0 ports listen on the gateway too).
+      - name: Find the reachable host + export the E2E targets
+        run: |
+          for host in localhost "$(ip route | awk '/default/ {print $3; exit}')"; do
+            [ -n "$host" ] || continue
+            if curl -sf --max-time 5 "http://$host:18000/health" > /dev/null; then
+              echo "E2E_BASE=http://$host:18080" >> "$GITHUB_ENV"
+              echo "E2E_API=http://$host:18000" >> "$GITHUB_ENV"
+              echo "stack reachable via $host"
+              exit 0
+            fi
+          done
+          echo "stack not reachable via localhost nor the default gateway" >&2
+          exit 1
+
+      # A FRESH stack seeds the admin with must_change_password=True: the
+      # E2E browser login would land on the forced change-password dialog
+      # instead of the app. Clear the flag once through the API (same
+      # password — the policy only requires the change to happen).
+      - name: Clear the seeded admin's must_change_password flag
+        run: |
+          pw="$E2E_PW"
+          tok=$(curl -sf -X POST "$E2E_API/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$pw\"}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            "$E2E_API/me/password" \
+            -H "Authorization: Bearer $tok" \
+            -H 'Content-Type: application/json' \
+            -d "{\"new_password\":\"$pw\"}")
+          echo "password change: HTTP $code"
+          [ "$code" = "204" ] || exit 1
+
+      # The E2E scenarios target the EXAMPLE DCIM dataset ("Salle A1",
+      # rack models, device models...) — a fresh database has none.
+      - name: Seed the DCIM example dataset
+        run: SEED_PASSWORD="$E2E_PW" SEED_BASE="$E2E_API" make seed-dcim
+
+      - name: E2E — full suite (every push/PR, no input needed)
+        run: make test-e2e
+
+      - name: Tear the stack down
+        if: always()
+        run: >-
+          COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml
+          docker compose down -v --remove-orphans

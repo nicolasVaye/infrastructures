@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.core import oidc
 from app.core.db import IdentityProviderRecord, UserRecord
-from app.core.security import AdminUser, DbSession
+from app.core.security import AdminUser, DbSession, ElevatedAdmin
 from app.services import record
 from shared.enums import AuditAction
 from shared.models import (IdentityProviderCreate, IdentityProviderOut,
@@ -37,7 +37,7 @@ async def list_idps(admin: AdminUser, session: DbSession) -> list[IdentityProvid
 
 
 @router.post("", response_model=IdentityProviderOut, status_code=201)
-async def create_idp(body: IdentityProviderCreate, admin: AdminUser,
+async def create_idp(body: IdentityProviderCreate, admin: ElevatedAdmin,
                      session: DbSession) -> IdentityProviderOut:
     existing = (await session.scalars(
         select(IdentityProviderRecord).where(IdentityProviderRecord.name == body.name)
@@ -57,11 +57,16 @@ async def create_idp(body: IdentityProviderCreate, admin: AdminUser,
     await session.flush()
     await record(session, AuditAction.IDP_CREATED, user_id=admin.id,
                  username=admin.username, target=idp.name)
+    # Commit BEFORE returning: the dependency teardown commits too late
+    # (after the response is sent) — a client reading right away would see
+    # the old row, and a teardown failure would silently drop the write
+    # while the client already got its 201.
+    await session.commit()
     return IdentityProviderOut.model_validate(idp)
 
 
 @router.patch("/{idp_id}", response_model=IdentityProviderOut)
-async def update_idp(idp_id: int, body: IdentityProviderUpdate, admin: AdminUser,
+async def update_idp(idp_id: int, body: IdentityProviderUpdate, admin: ElevatedAdmin,
                      session: DbSession) -> IdentityProviderOut:
     idp = await _get_idp(session, idp_id)
     data = body.model_dump(exclude_unset=True)
@@ -82,11 +87,14 @@ async def update_idp(idp_id: int, body: IdentityProviderUpdate, admin: AdminUser
     await session.flush()
     await record(session, AuditAction.IDP_UPDATED, user_id=admin.id,
                  username=admin.username, target=idp.name)
+    # Commit BEFORE the response leaves (teardown commits too late — the
+    # "success toast but old value in DB" bug, cf. AGENTS.md password rule).
+    await session.commit()
     return IdentityProviderOut.model_validate(idp)
 
 
 @router.delete("/{idp_id}", status_code=204)
-async def delete_idp(idp_id: int, admin: AdminUser, session: DbSession) -> None:
+async def delete_idp(idp_id: int, admin: ElevatedAdmin, session: DbSession) -> None:
     idp = await _get_idp(session, idp_id)
     federated = (await session.scalars(
         select(UserRecord).where(UserRecord.idp_id == idp.id)
@@ -100,6 +108,8 @@ async def delete_idp(idp_id: int, admin: AdminUser, session: DbSession) -> None:
     await record(session, AuditAction.IDP_DELETED, user_id=admin.id,
                  username=admin.username, target=idp.name)
     await session.delete(idp)
+    # Commit BEFORE the 204 is sent (teardown commits after the response).
+    await session.commit()
 
 
 @router.get("/{idp_id}/verify")

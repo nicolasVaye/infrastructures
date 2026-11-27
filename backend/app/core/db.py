@@ -6,10 +6,12 @@ import secrets
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, text
+from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, event, text
 from sqlalchemy.ext.asyncio import (AsyncEngine, AsyncSession,
                                     async_sessionmaker, create_async_engine)
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column,
+                            Session as OrmSession, relationship,
+                            with_loader_criteria)
 
 from app.core.config import get_settings
 
@@ -34,6 +36,32 @@ def as_utc(dt: datetime) -> datetime:
 
 class Base(DeclarativeBase):
     pass
+
+
+class PasswordEntryRecord(Base):
+    """One vault entry: a per-user secret stored ENCRYPTED AT REST.
+
+    The ``password_cipher`` column holds a Fernet token (AES-CBC + HMAC,
+    random IV per save) — the key lives in the environment/derived from
+    the JWT secret, NEVER in this database. Name/login/description stay
+    plaintext: they are the searchable metadata, not secrets.
+    """
+
+    __tablename__ = "password_entries"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    login: Mapped[str] = mapped_column(String(255), nullable=False, server_default=text("''"))
+    password_cipher: Mapped[str] = mapped_column(Text, nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    # Tenant link (optional): some secrets belong to a CUSTOMER's world,
+    # not to the user's personal one. Plain column, NOT a FK — the
+    # tenants table arrives with the multi-tenant phase (roadmap D),
+    # same forward-looking pattern as racks.owner_tenant_id.
+    tenant_id: Mapped[int | None] = mapped_column(index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class RoleRecord(Base):
@@ -67,6 +95,10 @@ class UserRecord(Base):
     language: Mapped[str] = mapped_column(String(8), nullable=False, server_default=text("'en'"))
     # UI theme preference: 'light' or 'dark' (applied at login by the frontend).
     theme: Mapped[str] = mapped_column(String(8), nullable=False, server_default=text("'light'"))
+    # Per-user UI preferences as a JSON blob (sidebar width, dcim splitter
+    # widths, plan height, carte/plan toggle choice...). Synced by the
+    # frontend through /me/ui-prefs so they survive logout / new browsers.
+    ui_prefs: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # Federated identity: where the credentials live, and the external subject
     # (the 'sub' claim of the OIDC ID token) when auth_provider == 'oidc'.
@@ -74,6 +106,10 @@ class UserRecord(Base):
         String(16), nullable=False, server_default=text("'local'"), index=True)
     external_subject: Mapped[str | None] = mapped_column(String(255))
     idp_id: Mapped[int | None] = mapped_column(ForeignKey("identity_providers.id"))
+    # TOTP two-factor (admins): the base32 secret, inert until totp_enabled
+    # is set by /auth/2fa/enable (a setup secret nobody confirms is dead).
+    totp_secret: Mapped[str | None] = mapped_column(String(64))
+    totp_enabled: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
 
     role_ref: Mapped["RoleRecord"] = relationship(lazy="joined")
     sessions: Mapped[list["SessionRecord"]] = relationship(back_populates="user")
@@ -131,6 +167,9 @@ class SessionRecord(Base):
     # for this session. A presented token that no longer matches is a replay
     # (see /auth/refresh) — the session is then revoked as compromised.
     refresh_token_hash: Mapped[str | None] = mapped_column(String(64))
+    # Time-limited admin elevation (2FA): while this is in the future the
+    # session may use admin-only endpoints; it dies with the session.
+    elevated_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     user: Mapped["UserRecord"] = relationship(back_populates="sessions", lazy="joined")
 
@@ -258,6 +297,231 @@ class EventLogRecord(Base):
     message: Mapped[str] = mapped_column(Text, nullable=False)
 
 
+# -- DCIM (datacenter inventory) --------------------------------------------
+#
+# Phase A of the DCIM/CMDB roadmap (see AGENTS.md §7): the physical hierarchy
+# sites → rooms/datacenters → racks → devices, with a model catalog
+# (rack_models / device_models) that carries the technical characteristics,
+# plus generic attachments (quotes, purchase orders, maintenance documents).
+#
+# Ownership: a racked object belongs either to the OPERATOR (the company
+# running the datacenters) or to a TENANT (colocation: a client deposits its
+# own hardware and rents rack space). The tenants table does not exist yet —
+# owner_tenant_id is therefore a plain indexed column, not a FK; the
+# multi-tenant phase (roadmap step D) will add the FK. Same trade-off as
+# activity_events.session_id: keep the column, constrain it later.
+
+class SiteRecord(Base):
+    """A logical grouping of rooms/datacenters — a pure NAME: sites
+    have no address and no GPS of their own (v8.24), the rooms carry
+    both, and a site without placed rooms simply is not on the map."""
+
+    __tablename__ = "sites"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
+    # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
+    # the global ORM filter below hides soft-deleted rows from every SELECT.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    rooms: Mapped[list["RoomRecord"]] = relationship(back_populates="site", order_by="RoomRecord.id")
+
+
+class RoomRecord(Base):
+    """A room or datacenter inside a site."""
+
+    __tablename__ = "rooms"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # 'room' (technical room) or 'datacenter'
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'room'"))
+    # Physical address of the ROOM (moved from sites, v8.24): a site is
+    # just a group, each room sits at its own place.
+    address: Mapped[str | None] = mapped_column(String(255))
+    # Position on the map: the room's own point (a room without
+    # coordinates is simply not on the map).
+    latitude: Mapped[float | None] = mapped_column()
+    longitude: Mapped[float | None] = mapped_column()
+    # Rectangular footprint (meters) for the 2D room plan: x along the
+    # width, y along the length (top-left origin).
+    width_m: Mapped[float | None] = mapped_column()
+    length_m: Mapped[float | None] = mapped_column()
+    height_m: Mapped[float | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
+    # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
+    # the global ORM filter below hides soft-deleted rows from every SELECT.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    site: Mapped["SiteRecord"] = relationship(back_populates="rooms")
+    racks: Mapped[list["RackRecord"]] = relationship(back_populates="room", order_by="RackRecord.name")
+    stocks: Mapped[list["StockRecord"]] = relationship(
+        back_populates="room", order_by="StockRecord.name")
+
+
+class RackModelRecord(Base):
+    """Catalog of rack models: 42U/48U, dimensions, power feeds, door lock…"""
+
+    __tablename__ = "rack_models"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    brand: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    u_size: Mapped[int] = mapped_column(nullable=False)
+    width_mm: Mapped[int | None] = mapped_column()
+    depth_mm: Mapped[int | None] = mapped_column()
+    # Number of electrical feeds/ways (e.g. 2 for A+B redundant).
+    power_feeds: Mapped[int | None] = mapped_column()
+    door_lock: Mapped[bool | None] = mapped_column()
+    # Free-form characteristics (cooling, max weight, front/rear split…).
+    specs: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class DeviceModelRecord(Base):
+    """Catalog of device models: servers, switches, storage, patch panels…"""
+
+    __tablename__ = "device_models"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    # server | switch | storage | patchpanel | other (see shared.enums.DeviceCategory)
+    category: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    brand: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    height_u: Mapped[int] = mapped_column(nullable=False, server_default=text("1"))
+    width_mm: Mapped[int | None] = mapped_column()
+    depth_mm: Mapped[int | None] = mapped_column()
+    power_supplies: Mapped[int | None] = mapped_column()
+    psu_watts: Mapped[int | None] = mapped_column()
+    specs: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class RackRecord(Base):
+    """A physical rack installed in a room."""
+
+    __tablename__ = "racks"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"), nullable=False, index=True)
+    rack_model_id: Mapped[int] = mapped_column(ForeignKey("rack_models.id"), nullable=False)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    # Position on the room's 2D PLAN (meters, top-left corner from the
+    # room's top-left): x along width_m, y along length_m. None = unplaced.
+    x_m: Mapped[float | None] = mapped_column()
+    y_m: Mapped[float | None] = mapped_column()
+    # Front-face direction in degrees: 0 | 90 | 180 | 270 (clockwise,
+    # 0 = front facing "down"/south of the plan). None behaves as 0.
+    rotation: Mapped[int | None] = mapped_column()
+    # 'operator' (operator-owned rack) or 'tenant' (colocation cage/partition).
+    owner_type: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'operator'"))
+    # Plain column, NOT a FK: the tenants table arrives with the multi-tenant
+    # phase (roadmap D). See the comment at the top of the DCIM section.
+    owner_tenant_id: Mapped[int | None] = mapped_column(index=True)
+    # active | reserved | decommissioned
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'active'"))
+    acquisition_cost: Mapped[float | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
+    # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
+    # the global ORM filter below hides soft-deleted rows from every SELECT.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    room: Mapped["RoomRecord"] = relationship(back_populates="racks")
+    rack_model: Mapped["RackModelRecord"] = relationship(lazy="joined")
+    devices: Mapped[list["DeviceRecord"]] = relationship(back_populates="rack", order_by="DeviceRecord.rack_position_start")
+
+    @property
+    def u_size(self) -> int:
+        return self.rack_model.u_size
+
+
+class StockRecord(Base):
+    """A named stock inside a room (or datacenter): spare, non-racked
+    hardware lives here. A room may only rack devices coming from stocks
+    of the SAME SITE (enforced by the API)."""
+
+    __tablename__ = "stocks"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id", ondelete="CASCADE"),
+                                         nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),
+                                                 nullable=False, default=utcnow)
+    # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
+    # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
+    # the global ORM filter below hides soft-deleted rows from every SELECT.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    room: Mapped["RoomRecord"] = relationship(back_populates="stocks")
+    devices: Mapped[list["DeviceRecord"]] = relationship(back_populates="stock")
+
+
+class DeviceRecord(Base):
+    """A physical device, racked or in stock."""
+
+    __tablename__ = "devices"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    device_model_id: Mapped[int] = mapped_column(ForeignKey("device_models.id"), nullable=False)
+    serial: Mapped[str | None] = mapped_column(String(128))
+    hostname: Mapped[str | None] = mapped_column(String(255), index=True)
+    # None = not racked (spare/stock); set = racked in that rack at that U.
+    rack_id: Mapped[int | None] = mapped_column(ForeignKey("racks.id"), index=True)
+    rack_position_start: Mapped[int | None] = mapped_column()  # bottom U, 1-based
+    # None = not in a named stock (loose spare); set = in that stock.
+    stock_id: Mapped[int | None] = mapped_column(
+        ForeignKey("stocks.id", ondelete="SET NULL"), index=True)
+    owner_type: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'operator'"))
+    owner_tenant_id: Mapped[int | None] = mapped_column(index=True)  # see RackRecord
+    # active | stock | maintenance | decommissioned
+    status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'active'"))
+    # Cost for the operator (purchase price); the billed cost to the client
+    # lives in the contracts/contract_lines tables (roadmap A-bis).
+    acquisition_cost: Mapped[float | None] = mapped_column()
+    specs: Mapped[dict | None] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
+    # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
+    # the global ORM filter below hides soft-deleted rows from every SELECT.
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    device_model: Mapped["DeviceModelRecord"] = relationship(lazy="joined")
+    rack: Mapped["RackRecord | None"] = relationship(back_populates="devices")
+    stock: Mapped["StockRecord | None"] = relationship(back_populates="devices")
+
+    @property
+    def height_u(self) -> int:
+        return self.device_model.height_u
+
+
+class AttachmentRecord(Base):
+    """A document (quote, purchase order, maintenance, invoice) linked to any
+    DCIM entity via (entity_type, entity_id) — polymorphic, no FK."""
+
+    __tablename__ = "attachments"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    # rack | device | site | room | rack_model | device_model
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    entity_id: Mapped[int] = mapped_column(nullable=False)
+    # quote | po | maintenance | invoice
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime: Mapped[str | None] = mapped_column(String(128))
+    data: Mapped[str] = mapped_column(Text, nullable=False)  # base64
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        Index("ix_attachments_entity", "entity_type", "entity_id"),
+    )
+
+
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
@@ -290,3 +554,22 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+# -- soft delete ---------------------------------------------------------------
+# Every SELECT on a soft-deletable record automatically excludes rows with
+# deleted_at set (with_loader_criteria applies to session.get() too —
+# verified on SQLAlchemy 2.1). A query can opt out with
+# ``.execution_options(include_deleted=True)`` — used by the /restore
+# endpoints and the delete endpoints themselves.
+
+SOFT_DELETABLE = (SiteRecord, RoomRecord, RackRecord, StockRecord, DeviceRecord)
+
+
+@event.listens_for(OrmSession, "do_orm_execute")
+def _soft_delete_filter(state) -> None:
+    if state.is_select and not state.execution_options.get("include_deleted"):
+        for cls in SOFT_DELETABLE:
+            state.statement = state.statement.options(
+                with_loader_criteria(cls, lambda c: c.deleted_at.is_(None),
+                                     include_aliases=True))

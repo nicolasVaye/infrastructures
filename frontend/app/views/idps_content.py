@@ -10,6 +10,7 @@ from __future__ import annotations
 from nicegui import app, ui
 
 from components.dialogs import confirm_dialog, info_dialog
+from components.edit_dialog import EditDialog
 from components.notifications import notify, notify_ongoing
 from core.database import get_session
 from models.enums import UserRole
@@ -77,6 +78,9 @@ def content() -> None:
                             with get_session() as api:
                                 api.patch(f"/idps/{item['id']}", json={'enabled': not item['enabled']})
                         except Exception as exc:
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
                             await info_dialog(str(getattr(exc, 'detail', exc)), title=t('idps.not_possible'), danger=True)
                             return
                         notify(t('idps.toggle_msg').format(
@@ -92,6 +96,9 @@ def content() -> None:
                             with get_session() as api:
                                 result = api.get(f"/idps/{item['id']}/verify")
                         except Exception as exc:
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
                             handle.dismiss()
                             await info_dialog(str(getattr(exc, 'detail', exc)),
                                               title=t('idps.verify_fail'), danger=True)
@@ -111,6 +118,9 @@ def content() -> None:
                             with get_session() as api:
                                 api.delete(f"/idps/{item['id']}")
                         except Exception as exc:
+                            from components.elevation import handle_write_error
+                            if handle_write_error(exc):
+                                return
                             await info_dialog(str(getattr(exc, 'detail', exc)), title=t('idps.not_possible'), danger=True)
                             return
                         notify(t('idps.deleted_msg').format(name=item['name']), type='warning')
@@ -131,126 +141,130 @@ def content() -> None:
                             .props('flat dense round color=negative').tooltip(t('idps.tip.delete'))
 
     async def _edit_dialog(item: dict) -> None:
-        with ui.dialog() as dialog, ui.card().classes('dialog-card').style('min-width: 520px;'):
-            ui.label(t('idps.edit_title') + f" '{item['name']}'").classes('dialog-title')
-
-            ui.label(t('idps.f_name')).classes('field-label')
-            name = ui.input(value=item['name'], placeholder='Corp Keycloak').classes('w-full')
-
-            ui.label(t('idps.f_issuer')).classes('field-label')
-            issuer = ui.input(value=item['issuer_url'],
-                              placeholder='https://keycloak.example/realms/myrealm'
-                              ).classes('w-full').style('font-family: monospace;')
-
-            ui.label(t('idps.f_client_id')).classes('field-label')
-            client_id = ui.input(value=item['client_id'],
-                                  placeholder='infrastructures').classes('w-full').style('font-family: monospace;')
-
-            ui.label(t('idps.f_secret_keep')).classes('field-label')
-            client_secret = ui.input(password=True, password_toggle_button=True,
-                                     placeholder='unchanged').classes('w-full')
-
-            ui.label(t('idps.f_role')).classes('field-label')
-            default_role = ui.select(_ROLE_OPTIONS, value=item['default_role']).classes('w-full')
-
-            ui.element('div').classes('divider my-2')
+        dlg = EditDialog(t('idps.edit_title') + f" '{item['name']}'",
+                         width='min-width: 520px; max-width: 640px')
+        name = dlg.text(t('idps.f_name'), item['name'],
+                        placeholder='Corp Keycloak', required=True)
+        issuer = dlg.text(
+            t('idps.f_issuer'), item['issuer_url'],
+            placeholder='https://keycloak.example/realms/myrealm',
+            required=True) \
+            .style('font-family: monospace;')
+        client_id = dlg.text(t('idps.f_client_id'), item['client_id'],
+                             placeholder='infrastructures',
+                             required=True) \
+            .style('font-family: monospace;')
+        # password toggle is a CONSTRUCTOR feature of ui.input (appended
+        # slot + focus handling), not a Quasar prop: no builder for it.
+        with dlg.field(t('idps.f_secret_keep')):
+            client_secret = ui.input(password=True,
+                                     password_toggle_button=True,
+                                     placeholder='unchanged') \
+                .props('outlined dense').classes('w-full')
+        default_role = dlg.select(t('idps.f_role'), _ROLE_OPTIONS,
+                                  item['default_role'])
+        with dlg.card:
             auto_create = ui.switch(t('idps.jit'),
                                     value=item['auto_create_users'])
             enabled = ui.switch('Enabled — show the button on the login page',
                                 value=item['enabled'])
+        # Save stays greyed until a field really differs from the item.
+        dlg.track(name, issuer, client_id, client_secret, default_role,
+                  auto_create, enabled)
 
-            async def _save() -> None:
-                payload: dict = {}
-                if name.value.strip() and name.value != item['name']:
-                    payload['name'] = name.value.strip()
-                if issuer.value.strip() and issuer.value != item['issuer_url']:
-                    payload['issuer_url'] = issuer.value.strip()
-                if client_id.value.strip() and client_id.value != item['client_id']:
-                    payload['client_id'] = client_id.value.strip()
-                if client_secret.value:
-                    payload['client_secret'] = client_secret.value
-                if default_role.value != item['default_role']:
-                    payload['default_role'] = default_role.value
-                if auto_create.value != item['auto_create_users']:
-                    payload['auto_create_users'] = auto_create.value
-                if enabled.value != item['enabled']:
-                    payload['enabled'] = enabled.value
-                if not payload:
-                    dialog.close()
+        async def _save() -> None:
+            payload: dict = {}
+            if name.value.strip() and name.value != item['name']:
+                payload['name'] = name.value.strip()
+            if issuer.value.strip() and issuer.value != item['issuer_url']:
+                payload['issuer_url'] = issuer.value.strip()
+            if client_id.value.strip() and client_id.value != item['client_id']:
+                payload['client_id'] = client_id.value.strip()
+            if client_secret.value:
+                payload['client_secret'] = client_secret.value
+            if default_role.value != item['default_role']:
+                payload['default_role'] = default_role.value
+            if auto_create.value != item['auto_create_users']:
+                payload['auto_create_users'] = auto_create.value
+            if enabled.value != item['enabled']:
+                payload['enabled'] = enabled.value
+            if not payload:
+                dlg.close()
+                return
+            try:
+                with get_session() as api:
+                    api.patch(f"/idps/{item['id']}", json=payload)
+            except Exception as exc:
+                from components.elevation import handle_write_error
+                if handle_write_error(exc):
                     return
-                try:
-                    with get_session() as api:
-                        api.patch(f"/idps/{item['id']}", json=payload)
-                except Exception as exc:
-                    await info_dialog(str(getattr(exc, 'detail', exc)), title=t('idps.not_possible'), danger=True)
-                    return
-                notify(t('idps.saved'), type='positive')
-                dialog.close()
-                idps_table.refresh()
+                await info_dialog(str(getattr(exc, 'detail', exc)), title=t('idps.not_possible'), danger=True)
+                return
+            notify(t('idps.saved'), type='positive')
+            dlg.close()
+            idps_table.refresh()
 
-            with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.cancel'), on_click=dialog.close).classes('button button-secondary')
-                ui.button(t('common.save'), on_click=_save).classes('button button-primary')
-        dialog.open()
+        dlg.footer(_save)
+        dlg.open()
 
     # -- creation dialog (same pattern as the users tab) ----------------------
     def _open_create_dialog() -> None:
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-4'):
-            ui.label(t('idps.add_title')).classes('section-title')
-            ui.label(t('idps.add_desc')).classes('text-sm text-muted')
-
-            ui.label(t('idps.f_name')).classes('field-label')
-            f_name = ui.input(placeholder='Corp Keycloak').classes('w-full')
-
-            ui.label(t('idps.f_issuer')).classes('field-label')
-            f_issuer = ui.input(placeholder='https://keycloak.example/realms/myrealm'
-                                ).classes('w-full').style('font-family: monospace;')
-
-            with ui.row().classes('w-full gap-4 no-wrap'):
-                with ui.element('div').classes('w-full'):
-                    ui.label(t('idps.f_client_id')).classes('field-label')
-                    f_client = ui.input(placeholder='infrastructures').classes('w-full') \
-                        .style('font-family: monospace;')
-                with ui.element('div').classes('w-full'):
-                    ui.label(t('idps.f_secret')).classes('field-label')
-                    f_secret = ui.input(password=True, password_toggle_button=True,
-                                        placeholder='••••••••').classes('w-full')
-
-            ui.label(t('idps.f_role')).classes('field-label')
-            f_role = ui.select(_ROLE_OPTIONS, value='user').props('outlined dense').classes('w-full')
-            ui.label(t('idps.tip') + '/auth/oidc/callback (frontend base URL)').classes('text-xs text-muted')
-
+        dlg = EditDialog(t('idps.add_title'), t('idps.add_desc'))
+        f_name = dlg.text(t('idps.f_name'), placeholder='Corp Keycloak',
+                          required=True)
+        f_issuer = dlg.text(
+            t('idps.f_issuer'),
+            placeholder='https://keycloak.example/realms/myrealm',
+            required=True) \
+            .style('font-family: monospace;')
+        f_client = dlg.text(t('idps.f_client_id'),
+                            placeholder='infrastructures',
+                            required=True) \
+            .style('font-family: monospace;')
+        with dlg.field(t('idps.f_secret')):
+            f_secret = ui.input(password=True, password_toggle_button=True,
+                                placeholder='••••••••') \
+                .props('outlined dense').classes('w-full')
+        dlg.require(f_secret)
+        f_role = dlg.select(t('idps.f_role'), _ROLE_OPTIONS, 'user')
+        with dlg.card:
+            ui.label(t('idps.tip')
+                     + '/auth/oidc/callback (frontend base URL)') \
+                .classes('text-xs text-muted')
             f_jit = ui.switch(t('idps.jit'), value=True)
+        # Creation: the button greys until the user actually fills the form.
+        dlg.track(f_name, f_issuer, f_client, f_secret, f_role, f_jit)
 
-            async def create() -> None:
-                payload = {
-                    'name': f_name.value.strip(),
-                    'issuer_url': f_issuer.value.strip(),
-                    'client_id': f_client.value.strip(),
-                    'client_secret': f_secret.value,
-                    'default_role': f_role.value,
-                    'auto_create_users': f_jit.value,
-                    'enabled': True,
-                }
-                if not all([payload['name'], payload['issuer_url'],
-                            payload['client_id'], payload['client_secret']]):
-                    notify(t('idps.required'), type='warning')
+        async def create() -> None:
+            payload = {
+                'name': f_name.value.strip(),
+                'issuer_url': f_issuer.value.strip(),
+                'client_id': f_client.value.strip(),
+                'client_secret': f_secret.value,
+                'default_role': f_role.value,
+                'auto_create_users': f_jit.value,
+                'enabled': True,
+            }
+            if not all([payload['name'], payload['issuer_url'],
+                        payload['client_id'], payload['client_secret']]):
+                notify(t('idps.required'), type='warning')
+                return
+            try:
+                with get_session() as api:
+                    api.post('/idps', json=payload)
+            except Exception as exc:
+                from components.elevation import handle_write_error
+                if handle_write_error(exc):
                     return
-                try:
-                    with get_session() as api:
-                        api.post('/idps', json=payload)
-                except Exception as exc:
-                    await info_dialog(str(getattr(exc, 'detail', exc)),
-                                      title=t('idps.not_possible'), danger=True)
-                    return
-                notify(t('idps.created_msg').format(name=payload['name']), type='positive')
-                dialog.close()
-                idps_table.refresh()
+                await info_dialog(str(getattr(exc, 'detail', exc)),
+                                  title=t('idps.not_possible'), danger=True)
+                return
+            notify(t('idps.created_msg').format(name=payload['name']), type='positive')
+            dlg.close()
+            idps_table.refresh()
 
-            with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.cancel'), on_click=dialog.close).classes('button button-secondary')
-                ui.button(t('common.create'), on_click=create).classes('button button-primary')
-        dialog.open()
+        dlg.footer(create, save_label=t('common.create'))
+        dlg.open()
 
     # Add-provider button above the table, like the users tab
     with ui.row().classes('w-full justify-end mb-3'):

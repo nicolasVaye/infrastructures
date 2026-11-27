@@ -42,6 +42,7 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/t.db")
     monkeypatch.setenv("JWT_SECRET", "x" * 40)
     monkeypatch.setenv("INSECURE_DEV", "1")
+    monkeypatch.setenv("ADMIN_2FA_REQUIRED", "0")
     from app.core import config
     config.get_settings.cache_clear()
     import app.core.db as db
@@ -136,6 +137,90 @@ async def test_login_avatar_logout_reach_sse_subscribers(client):
     watcher.close()
 
 
+async def test_dcim_mutations_reach_sse_subscribers(client):
+    """The /dcim pages are SSE-driven: every layer mutation must fan out
+    a dcim_changed event with the RIGHT kind (the frontend tree/plan/panel
+    rebuilds on it), and the deletion guards must NOT notify (nothing
+    changed). This is the regression test for the whole DCIM notify
+    chain, guards included."""
+    watcher = _EventWatcher()
+    admin = await _login(client, client="pytest-admin")
+    hdr = {"Authorization": f"Bearer {admin['access_token']}"}
+
+    r = await client.post("/dcim/sites", json={"name": "DC SSE"}, headers=hdr)
+    site_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "site"
+
+    r = await client.post("/dcim/rooms", json={
+        "site_id": site_id, "name": "SSE 1",
+        "width_m": 8.0, "length_m": 12.0, "height_m": 3.2}, headers=hdr)
+    room_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "room"
+
+    r = await client.post("/dcim/rack-models", json={
+        "brand": "APC", "model_name": "AR3100", "u_size": 42}, headers=hdr)
+    rack_model_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "rack_model"
+
+    r = await client.post("/dcim/racks", json={
+        "room_id": room_id, "rack_model_id": rack_model_id,
+        "name": "SSE-1", "status": "zrr"}, headers=hdr)
+    rack_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "rack"
+
+    r = await client.post("/dcim/device-models", json={
+        "category": "server", "brand": "Dell", "model_name": "R760",
+        "height_u": 1}, headers=hdr)
+    dev_model_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "device_model"
+
+    r = await client.post("/dcim/devices", json={
+        "device_model_id": dev_model_id, "hostname": "sse-srv"}, headers=hdr)
+    device_id = r.json()["id"]
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "device"
+
+    # The property-panel catalog click = PATCH assigning to the rack.
+    r = await client.patch(f"/dcim/devices/{device_id}", json={
+        "rack_id": rack_id, "rack_position_start": 1,
+        "status": "active"}, headers=hdr)
+    assert r.status_code == 200
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "device"
+
+    # The guarded deletes change nothing: no dcim_changed event must
+    # arrive (the watcher would still accept them, so assert the NEXT
+    # real event matches the next real action below).
+    r = await client.delete(f"/dcim/racks/{rack_id}", headers=hdr)
+    assert r.status_code == 409
+    r = await client.delete(f"/dcim/rooms/{room_id}", headers=hdr)
+    assert r.status_code == 409
+
+    # Proper cleanup order, each deletion notifying its own kind.
+    r = await client.delete(f"/dcim/devices/{device_id}", headers=hdr)
+    assert r.status_code == 204
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "device"
+    r = await client.delete(f"/dcim/racks/{rack_id}", headers=hdr)
+    assert r.status_code == 204
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "rack"
+    r = await client.delete(f"/dcim/rooms/{room_id}", headers=hdr)
+    assert r.status_code == 204
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "room"
+    r = await client.delete(f"/dcim/sites/{site_id}", headers=hdr)
+    assert r.status_code == 204
+    evt = await watcher.next_of("dcim_changed")
+    assert evt["kind"] == "site"
+    watcher.close()
+
+
 async def test_avatar_version_bumps_for_users_tab_urls(client):
     """The Users tab busts the browser cache with ?v=avatar_version: the
     value must actually move when the avatar changes, or every admin keeps
@@ -152,3 +237,36 @@ async def test_avatar_version_bumps_for_users_tab_urls(client):
     assert me2["avatar_version"] == me1["avatar_version"] + 1
     assert me2["has_avatar"] is True
     assert "data:image" not in str(me2), "never re-embed the bytes"
+
+
+async def test_vault_mutations_reach_owner_tabs(client):
+    """The /passwords table is SSE-driven: create, edit and delete must
+    each fan out vault_changed carrying the OWNER's user_id (the
+    frontend bumps vault_refresh_counter only for that user — the vault
+    is personal). A REVEAL must NOT notify: it changes nothing."""
+    watcher = _EventWatcher()
+    admin = await _login(client, client="pytest-admin")
+    hdr = {"Authorization": f"Bearer {admin['access_token']}"}
+
+    r = await client.post("/passwords", headers=hdr, json={
+        "name": "SSE secret", "login": "root", "password": "hunter2!"})
+    assert r.status_code == 201, r.text
+    eid = r.json()["id"]
+    evt = await watcher.next_of("vault_changed")
+    assert evt.get("user_id") == 1, "creation must carry the owner id"
+
+    r = await client.put(f"/passwords/{eid}", headers=hdr,
+                         json={"name": "SSE secret 2"})
+    assert r.status_code == 200, r.text
+    evt = await watcher.next_of("vault_changed")
+    assert evt.get("user_id") == 1, "edit must carry the owner id"
+
+    # A reveal is a read: no event, the table must not rebuild.
+    r = await client.get(f"/passwords/{eid}/reveal", headers=hdr)
+    assert r.status_code == 200
+    assert watcher.queue.empty(), "reveal must not notify"
+
+    r = await client.delete(f"/passwords/{eid}", headers=hdr)
+    assert r.status_code == 204
+    evt = await watcher.next_of("vault_changed")
+    assert evt.get("user_id") == 1, "delete must carry the owner id"

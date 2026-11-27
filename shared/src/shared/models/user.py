@@ -37,6 +37,9 @@ class UserOut(BaseModel):
     # use avatar_version for cache busting.
     has_avatar: bool = False
     avatar_version: int = 0
+    # TOTP two-factor is enabled for this account (admins; the secret
+    # itself is NEVER serialized).
+    totp_enabled: bool = False
     language: str = "en"
     theme: str = "light"
     created_at: datetime
@@ -102,5 +105,33 @@ class TokenPair(BaseModel):
 
 class Heartbeat(BaseModel):
     """Periodic signal sent by clients so the backend knows who is connected."""
-
     client: str = "web"  # free label: web, automation, cli, ...
+
+
+class TwoFACode(BaseModel):
+    """One 6-8 digit code from the user's authenticator app."""
+    code: str = Field(pattern=r"^[0-9]{6,8}$")
+
+
+class TwoFASetupOut(BaseModel):
+    """Pending TOTP enrollment: the secret (shown ONCE) and the otpauth://
+    URI for authenticator apps that support manual URI entry."""
+    secret: str
+    uri: str
+
+
+class ElevationStatus(BaseModel):
+    """2FA elevation state of the CALLING session.
+
+    'enabled': the account has 2FA (admins must elevate to use admin
+    endpoints); 'elevated': this session's super-power is active;
+    'elevated_until': when it ends (the UI draws a countdown gauge);
+    'ttl_minutes': the configured duration, for the gauge scale;
+    'required': the deployment mandates 2FA for admins (when True and
+    'enabled' is False, sensitive writes are locked until 2FA is set up).
+    """
+    enabled: bool
+    elevated: bool
+    elevated_until: datetime | None = None
+    ttl_minutes: int
+    required: bool = False

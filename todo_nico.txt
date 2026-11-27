@@ -1,0 +1,51 @@
+nico : wWX4Et79cXyh!
+
+
+gestion mots de passe
+instrumenter le code et voir les trucs long
+doc du projet
+aide interne ou externe
+audit intégré dans l'api rest ? ou c'est que frontend ?
+gestion multi tenant ? 
+fichier TO_DO.txt
+
+enregistrer tous les parametres interface ui pour un user (largeur nav-bar, plan etc...)
+
+
+coté dcim, allez chercher de manière automatique les images facade et arriere ainsi que les dimensions et nbre de U d'un matériel sur le net ?
+
+[X] quand une baie est sélectionnée sur le plan dans /dcim/racks, il faudrait pouvoir effectuer des déplacements fins à l'aide des fleches du clavier ou d'un clavier virtuel ?
+
+
+[X] la carte dans /dcim/sites, n'est plus redimensionnable.
+[X] la table dessous ne permet pas de voir clairement ce qui est sélectionné, il faudrait mettre en police grasse la ligne sélectionnée.
+
+
+upgrader à nicegui 4 et les autres paquets nécessaires de ce projet (fastapi, etc...) en adéquation avec nicegui v4
+utiliser httpx2 à la place de httpx
+verifier les New features and enhancements de nicegui (https://github.com/zauberzeug/nicegui/releases) et indiquer quels impacts cela peut avoir et ensuite on adaptera le code du projet pour les utiliser si possible
+
+
+[X] les mesures de perfs dans les logs sont ils débrayables et consomment-ils de la ressource ?
+[X] ... | perf | REST GET /auth/elevation -> 200 in 9.4 ms 
+
+
+serait ce possible d'allez chercher de manière automatique les images facade et arriere ainsi que les dimensions et nbre de U d'un matériel informatique (serveur, switch etc...) sur le net ou depuis une DB libre dans le cadre de la gestion DCIM ?
+La bibliothèque NetBox devicetype-library est LA source libre de référence
+
+
+backend-1    | INFO:     172.18.0.7:33870 - "GET /app/logo/icons/icon-192.png HTTP/1.1" 404 Not Found
+
+
+gestion du undo (partout ??, dans tous les cas de figure ??)
+dcim (soft delete) :
+Les lignes soft-supprimées restent en base (invisibles via l'API) : prévoir un jour une « corbeille » ou un purge job si besoin.
+
+
+
+[X] rendre i18n, la page de login (surement avec un ?lang=fr dans l'url)
+
+
+[X] dans la vue stock d'un stock, il faudrait matérialiser le contenu de ce stock dans une carte (dans ce stock) et 
+    le contenu de pieces detachees libre dans une autre carte (pieces detachees libres), 
+    et même si le stock est vide, il faut afficher la carte du stock et la carte des pieces detachees.

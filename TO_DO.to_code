@@ -1,0 +1,152 @@
+# TO_DO.to_code — tout ce qui a été discuté et reste à faire
+
+Ce fichier est le backlog consolidé des sessions de travail (v7.94 → v7.99).
+Il est trié par thème, priorisé P1 (à faire prochainement) / P2 (planifié) /
+P3 (backlog lointain). Les éléments terminés ne figurent pas ici : voir
+AGENTS.md pour l'historique complet des décisions, et la section « Historique »
+en fin de fichier pour ce qui a été retiré récemment.
+
+## 1. Roadmap produit (phases validées, cf. AGENTS §7)
+
+- [ ] P1 **Phase B — Infrastructures & infos d'accès** : une infrastructure
+      = ensemble d'objets + type/nom/infos d'accès ; s'appuie sur le registre
+      de jobs/workers existant.
+- [ ] P1 **Phase A-bis — Contrats & facturation** : tables `contracts`,
+      `contract_lines`, génération de factures par job CRON mensuel via le
+      scheduler ; conso électrique iDRAC (phase C) alimentera la facturation
+      mesurée. Coût d'acquisition (existant) ≠ coût facturé (à venir).
+- [ ] P2 **Phase C — Collectors** : modules de collecte branchés sur la
+      queue existante (`@register`, `SKIP LOCKED`) : VMware, Proxmox,
+      OpenStack, Harvester/Rancher, Kubernetes, iDRAC/iLO (santé, défauts,
+      infos techniques, conso).
+- [ ] P2 **Phase D — Tenancy + arbre organisationnel** : table `tenants`,
+      organisation → entités → services → équipes → users ; FK rétroactive
+      sur `owner_tenant_id` (racks/devices) et `activity_events.session_id` ;
+      JWT claim `tid`, TenantContext + `with_loader_criteria`, mauvais
+      tenant → 404, rôle `platform_admin`.
+- [ ] P3 **Phase E** — visibilité des objets découverts par tenant + gestion
+      du physique loué.
+- [ ] P3 **Phase F** — certificats ACME par tenant (domaines HTTPS).
+- [ ] P3 **Phase G** — secrets/mots de passe par tenant (complément du coffre
+      personnel v7.96).
+- [ ] P3 **Phase H** — actions VM (start/stop/snapshot) + permissions par
+      tenant.
+
+## 2. Sécurité
+
+- [x] P1 **JWT_SECRET de .env = placeholder du README** (v8.0) (`generate-a-long-
+      random-string-here`) : >32 caractères donc accepté par le fail-fast,
+      mais documenté publiquement → forger un JWT admin est trivial.
+      Action : générer un vrai secret, ET ajouter les placeholders du
+      README à la liste des « défauts connus » de
+      `validate_runtime_secrets`.
+- [x] P1 **VAULT_MASTER_KEY en production** (v8.0) : régler une clé dédiée
+      (base64, 32 octets) pour découpler le coffre du secret JWT ; sinon la
+      rotation du JWT_SECRET rend les entrées indéchiffrables (409).
+- [x] P2 **Procédure de rotation de clé du coffre** (v8.0 : scripts/rotate_vault_key.py) : script de re-chiffrement
+      (lire avec l'ancienne clé, ré-écrire avec la nouvelle) + doc.
+- [ ] P2 **Rate-limit sur `POST /auth/elevate`** : les échecs sont audités
+      (`elevation_failed`) mais pas comptés/limités ; réutiliser le pattern
+      du brute-force login (compteur adossé à l'audit).
+- [ ] P2 **Rate-limit API global** : anti brute-force couvert au login, mais
+      un token volé permet un scraping illimité (limite par utilisateur/IP).
+- [ ] P2 **CSP** : absente (NiceGUI ne supporte pas les nonces). Étudier :
+      CSP report-only pour mesurer, ou CSP sans nonce avec allowlist stricte.
+- [ ] P2 **Cookie de session NiceGUI derrière TLS** : auditer
+      `Secure`/`SameSite` dans la config storage (prod derrière Traefik).
+- [ ] P3 **2FA obligatoire pour tous les admins** (setting app) + **codes de
+      récupération** (backup codes) si le téléphone d'un admin est perdu.
+- [ ] P3 **TLS inter-services** (backend↔postgres, frontend↔backend) ; couvert
+      à l'entrée par Traefik ACME en Swarm seulement.
+- [ ] Choré continue : `UI_DEBUG=1` doit être retiré de `.env` en prod
+      (bandeau de debug actif aujourd'hui) ; version cache PWA (`sw.js`,
+      `nicestack-v7.46.0`) à bumper à CHAQUE changement de CSS/JS statique.
+
+## 3. Tests
+
+- [x] P1 **CI : jouer la suite E2E** (v8.1, **Gitea Actions** — le projet
+      n'est pas sur GitHub) : `.gitea/workflows/ci.yml`, job `e2e`
+      (stack compose sans Keycloak + Playwright + `make test-e2e-smoke`,
+      3 scénarios ~5 min) à chaque push/PR ; suite complète (~30 min,
+      14 scénarios) via *Run workflow* avec `full=true`. Cibles locales
+      identiques : `make gate` / `make gate-full` / `make up-core`.
+      ⚠ Prérequis act_runner : Docker + compose v2 + réseau partagé avec
+      la stack (détail en tête du workflow). Ancien
+      `.github/workflows/ci.yml` supprimé (Gitea lit les deux dossiers →
+      double exécution sinon).
+- [ ] P2 **E2E /account** : enrollment 2FA **par l'UI** (le test actuel
+      enrolle par l'API) avec vérification du QR (élément SVG), édition de
+      profil, carte langue/thème. Le balayage de boutons (test_buttons)
+      couvre déjà les clics de la page sans erreur, mais pas ces parcours.
+- [ ] P2 **E2E overview DCIM** (KPIs + cartes d'occupation — la seule page
+      sans test E2E dédié aujourd'hui).
+- [ ] P2 **E2E IdP** : dialogs de création/édition (test_buttons couvre
+      toggle/ligne jetable et delete annulé, pas les formulaires du dialog).
+- [ ] P2 **Fidélité des clics dans les tests existants** : la régression
+      v7.99 (`@click.stop` avalant les rowClick) a été invisible pour tous
+      les tests qui dispatchent des clics synthétiques sur le `<tr>` (ce
+      chemin contourne les divs internes). Convertir les dispatchs des
+      interactions clés (sélection arbres, clics carte) en vrais
+      `locator.click()` sur le texte, comme test_tree_clicks le fait.
+- [ ] P2 **test_perf_volume** : recalibrer les budgets après l'ajout des
+      endpoints `/passwords` et l'implémentation des cibles perf
+      (cf. TO_DO.perfs — aucune n'est faite à ce jour).
+
+## 4. Dette qualité / refactor
+
+- [ ] P1 **Migration du client HTTP sync → async** (plan détaillé dans
+      AGENTS v7.96 §5) : le client sync bloque l'event loop à chaque appel
+      REST ; migration progressive par vue, la suite E2E en filet.
+- [ ] P2 **Découpage étape 3 (optionnel)** : `sites.py` (1 150 l.) et
+      `racks.py` (1 201 l.) peuvent encore se scinder (carte d'un côté,
+      arbre/tables de l'autre) si le besoin s'en fait sentir — le découpage
+      actuel (orchestrateur 401 l. + 6 modules) est déjà sain.
+- [ ] P2 **Surveillance `innerHTML`/`v-html`** : règle « jamais de valeur
+      utilisateur » (AGENTS v7.94) ; un grep CI (ruff/AST) pour l'imposer.
+      Le périmètre v-html a grandi (icônes arbres, picto salle du bouton
+      addroom v7.99 — contenu toujours fourni par le serveur, sûr).
+- [ ] P3 **Suppression des pages Démo 2-8** (stress-test de la sidebar)
+      quand le besoin de tester le scroll n'est plus d'actualité.
+- [ ] P3 Cache-busting des documents (attachments) : le proxy 60 s
+      (`backend_assets.py`) est invalidé pour le logo uniquement.
+
+## 5. Perf — voir TO_DO.perfs
+
+- [x] P1 Cache paresseux par clé (v8.0 : 143 → 53 appels/sonde) + déduplication des fetchs par cycle DCIM
+      (mesures et détail dans TO_DO.perfs — **non implémenté à ce jour**).
+- [ ] P2 Endpoint bulk / If-None-Match pour arrêter de re-télécharger des
+      listes inchangées tous les 30 s.
+- [ ] P2 N+1 attachments de la vue de baie.
+- [x] P2 Clé maîtresse du coffre dérivée par appel (v8.0 : cache par process) (PBKDF2, ~27 ms par
+      reveal) : la mettre en cache module-level.
+
+## 6. Documentation
+
+- [ ] Maintenir `docs/design-frontend.md`, `docs/design-backend.md`,
+      `docs/design-overview.md` à chaque évolution structurante — la dérive
+      doc/code est la première dette à éviter. (v7.99 : la règle
+      rowClick/tree_table a été ajoutée à design-frontend ; les documents
+      n'ont pas encore été relus après v7.98-99 dans leur ensemble.)
+- [x] README : section « Tests » complétée avec `make test-e2e-smoke`,
+      `make gate`, `make gate-full` et la sous-section CI Gitea Actions
+      (v8.1).
+
+## Historique des mises à jour
+
+- **v8.1** — retiré : CI E2E (§3, adaptée à Gitea Actions, smoke à chaque
+  push + full à la demande) et README Tests (§6). Ajouté : hook pre-push
+  optionnel (`make install-hooks`) consigné dans AGENTS v8.1.
+
+- **v8.0** — retiré : JWT_SECRET placeholder, VAULT_MASTER_KEY, procédure de
+  rotation du coffre (§2), cache paresseux + déduplication + backoff poll +
+  cache de clé du coffre (§5, cf. TO_DO.perfs cibles 1, 2, 3-backoff, 6).
+  Ajouté : piège de fuite d'env des tests (consigné dans AGENTS v8.0).
+
+- **v7.99** — retiré : rien de codé ici (la régression arbres était un bug,
+  pas un item de dette). Ajouté : fidélité des clics (§3), recalibrage perf
+  des vues unifiées.
+- **v7.98** — retiré : le bug « modifier un mot de passe » du coffre (non
+  répertorié, corrigé + régression couverte par test_buttons). Ajouté :
+  couverture IdP partielle par test_buttons (§3 précisée).
+- **v7.97** — retiré : découpage étape 2 + unification des treeviews
+  (dette §4, faite et validée E2E). Ajouté : découpage étape 3 en option.

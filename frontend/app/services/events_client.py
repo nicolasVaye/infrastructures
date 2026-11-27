@@ -64,7 +64,8 @@ def handle_event(evt: dict) -> None:
         # views rebuild from a fresh fetch. Never trust a stale cache after
         # a disconnection longer than the replay window.
         for key in ('sessions_refresh_counter', 'jobs_refresh_counter',
-                    'schedules_refresh_counter'):
+                    'schedules_refresh_counter', 'dcim_refresh_counter',
+                    'vault_refresh_counter'):
             storage[key] = storage.get(key, 0) + 1
 
     elif etype == 'user_updated':
@@ -110,6 +111,22 @@ def handle_event(evt: dict) -> None:
         # changed who is connected: let the Sessions tab refresh instantly.
         counter = storage.get('sessions_refresh_counter', 0)
         storage['sessions_refresh_counter'] = counter + 1
+
+    elif etype == 'dcim_changed':
+        # Anything in the DCIM layer changed (site/room/rack/device/model/
+        #attachment — possibly by another admin in another browser): let the
+        # /dcim page refresh its KPI strip and the active table instantly.
+        counter = storage.get('dcim_refresh_counter', 0)
+        storage['dcim_refresh_counter'] = counter + 1
+
+    elif etype == 'vault_changed':
+        # The password vault is PER-USER: the event is broadcast to every
+        # connected user (the SSE stream has no per-user targeting) but
+        # carries user_id — only the owner's tabs may react, another
+        # user's vault page must stay untouched.
+        if evt.get('user_id') == storage.get('user_id'):
+            counter = storage.get('vault_refresh_counter', 0)
+            storage['vault_refresh_counter'] = counter + 1
 
     elif etype == 'app_settings_changed':
         # The admin uploaded or reset the application logo (possibly from
@@ -274,16 +291,26 @@ def install_event_listener() -> None:
         task = app.storage.client.get('events_task')
         if task is not None:
             task.cancel()
+        # The drain timer too: until the disconnected client is pruned
+        # (NiceGUI grace period), its timer keeps mirroring THIS dead
+        # state (seq=0, events=0) over the shared sse_status in alternance
+        # with the NEW page client's drain — the diagnostics panel and the
+        # debug strip read seq=0 half the time right after a navigation.
+        # deactivate() (not cancel): a transient reconnect reactivates it.
+        drain_timer.deactivate()
 
     def _rearm_stream() -> None:
         # on_disconnect also fires on transient socket drops that reconnect
         # seconds later (NiceGUI grace period), and the page builder does NOT
-        # re-run on reconnect: restart the stream task here so a websocket
-        # hiccup never leaves the tab without live events.
+        # re-run on reconnect: restart the stream task (and its drain)
+        # here so a websocket hiccup never leaves the tab without live
+        # events.
         task = app.storage.client.get('events_task')
         if task is None or task.done():
             app.storage.client['events_task'] = _asyncio.create_task(
                 _stream_loop(queue, app.storage.user, state))
+        if not drain_timer.active:
+            drain_timer.activate()
 
     client.on_disconnect(_cancel_stream)
     client.on_connect(_rearm_stream)
@@ -310,4 +337,8 @@ def install_event_listener() -> None:
             except Exception as exc:  # noqa: BLE001 — one bad event stops nothing
                 logger.debug('Event handler error: %s', exc)
 
-    ui.timer(0.5, _drain)
+    # Created here (after _drain) and captured by the lifecycle hooks above:
+    # a disconnected client's timer survives until NiceGUI prunes the client
+    # (grace period) and would keep mirroring its dead state over the shared
+    # sse_status — see _cancel_stream.
+    drain_timer = ui.timer(0.5, _drain)

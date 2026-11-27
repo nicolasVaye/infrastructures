@@ -1,6 +1,7 @@
 """Pydantic DTOs used for REST serialization/deserialization."""
 
 from shared.models.user import (
+    ElevationStatus,
     Heartbeat,
     LoginRequest,
     PasswordChange,
@@ -13,6 +14,10 @@ from shared.models.user import (
     UserUpdate,
 )
 from shared.models.session import SessionOut
+from shared.models.password import (
+    PasswordCreate, PasswordOut, PasswordRevealOut, PasswordUpdate,
+)
+from shared.models.user import TwoFACode, TwoFASetupOut
 from shared.models.audit import AuditOut
 from shared.models.idp import (
     IdentityProviderCreate,
@@ -24,9 +29,29 @@ from shared.models.idp import (
 )
 from shared.models.jobs import (JobCreate, JobOut, JobStatusOut, ScheduleCreate,
                                 ScheduleOut, ScheduleUpdate)
+from shared.models.dcim import (
+    AttachmentIn, AttachmentOut, DeviceCreate, DeviceModelCloneIn,
+    DeviceModelCreate, DeviceModelOut, DeviceModelUpdate, DeviceOut, DeviceUpdate,
+    RackCreate, RackModelCloneIn, RackModelCreate, RackModelOut,
+    RackModelUpdate,
+    RackOccupancyOut, RackOccupancyU, RackOut, RackUpdate,
+    RoomCreate, RoomOut, SiteCreate, SiteOut, SiteUpdate,
+)
 
 __all__ = [
+    "AttachmentIn",
+    "ElevationStatus",
+    "TwoFACode",
+    "TwoFASetupOut",
+    "AttachmentOut",
     "AuditOut",
+    "DeviceCreate",
+    "DeviceModelCloneIn",
+    "DeviceModelCreate",
+    "DeviceModelOut",
+    "DeviceModelUpdate",
+    "DeviceOut",
+    "DeviceUpdate",
     "Heartbeat",
     "IdentityProviderCreate",
     "IdentityProviderOut",
@@ -39,12 +64,30 @@ __all__ = [
     "JobStatusOut",
     "LoginRequest",
     "PasswordChange",
+    "PasswordCreate",
+    "PasswordOut",
+    "PasswordRevealOut",
+    "PasswordUpdate",
     "ProfileUpdate",
+    "RackCreate",
+    "RackModelCloneIn",
+    "RackModelCreate",
+    "RackModelOut",
+    "RackModelUpdate",
+    "RackOccupancyOut",
+    "RackOccupancyU",
+    "RackOut",
+    "RackUpdate",
     "RoleOut",
+    "RoomCreate",
+    "RoomOut",
     "ScheduleCreate",
     "ScheduleOut",
     "ScheduleUpdate",
     "SessionOut",
+    "SiteCreate",
+    "SiteOut",
+    "SiteUpdate",
     "TokenPair",
     "UserCreate",
     "UserOut",

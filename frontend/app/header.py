@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 import asyncio
+from components import elevation as elevation_mod
 from components.notifications import notify, notify_ongoing
 from components.sidebar_hint import sidebar_hint
 from nicegui import ui, app
@@ -14,7 +15,8 @@ from services import i18n
 # carries the same role gating as the desktop sidebar (Jobs = admin only).
 def _sheet_sections() -> list:
     from models.enums import UserRole
-    sections = [('nav.examples', 'category', '/examples')]
+    sections = [('nav.examples', 'category', '/examples'),
+                ('nav.dcim', 'storage', '/dcim')]
     if app.storage.user.get('role') == UserRole.ADMIN.value:
         sections.append(('nav.jobs', 'list_alt', '/jobs'))
     return sections
@@ -66,7 +68,17 @@ def frame(title: str, version: str, get_logo_func=None):
                 icon = 'account_circle'
             name = (u.display_name or u.username) if u else 'Guest'
             with ui.dropdown_button('', icon=icon).classes('mr-4 header-account-btn') \
-                    .props('flat push no-icon-animation auto-close unelevated'):
+                    .props('flat push no-icon-animation auto-close unelevated') as account_btn:
+                # 2FA elevation gauge: a semi-transparent gradient in the
+                # button's OWN background (amber 100% while locked, green
+                # shrinking with the time left once elevated). The
+                # refreshable recreates the button on every refresh, so the
+                # element ref is re-registered (and repainted) each time.
+                elevation_mod.attach_button_gauge(account_btn)
+                # Recompute the elevation entry's label each time the
+                # dropdown opens (the countdown must be fresh, not the
+                # value from the last widget render).
+                account_btn.on('show', lambda: elevation_mod.refresh())
                 with ui.element('div').classes('account-dropdown'):
                     ui.label(name).classes('account-name')
                     ui.element('div').classes('account-separator')
@@ -77,6 +89,33 @@ def frame(title: str, version: str, get_logo_func=None):
                         with ui.row().classes('account-menu-item').style('min-height: 48px;').on('click', lambda: ui.navigate.to('/settings')):
                             ui.icon('tune').classes('account-icon')
                             i18n.bind(ui.label(i18n.t('appsettings.title')), 'appsettings.title')
+                        # Admin elevation (2FA) entry: clickable once 2FA
+                        # is enabled (opens the code dialog); shows the
+                        # remaining minutes when already unlocked. While
+                        # 2FA is off it is greyed — UNLESS the deployment
+                        # mandates 2FA (then it sends to /account to enroll).
+                        elev = elevation_mod.fetch_state() or {}
+                        elev_on = bool(elev.get('enabled'))
+                        elev_required = bool(elev.get('required'))
+                        elev_item = ui.row().classes('account-menu-item') \
+                            .style('min-height: 48px;')
+                        if elev_on:
+                            # Clicking while already elevated is a no-op:
+                            # open_dialog refuses to pop while unlocked.
+                            elev_item.on('click', elevation_mod.open_dialog)
+                        elif elev_required:
+                            elev_item.on('click',
+                                         lambda: ui.navigate.to('/account'))
+                        else:
+                            elev_item.style('opacity:0.45; pointer-events:none;')
+                        with elev_item:
+                            ui.icon('lock_open' if elev_on else 'lock') \
+                                .classes('account-icon')
+                            # Label text managed by elevation_mod (countdown
+                            # while elevated, unlock label otherwise),
+                            # recomputed on every poll and on dropdown open.
+                            elev_label = ui.label('')
+                            elevation_mod.attach_menu_label(elev_label)
                     ui.element('div').classes('account-separator')
                     with ui.row().classes('account-menu-item logout').style('min-height: 48px;').on('click', logout):
                         ui.icon('logout').classes('account-icon')
@@ -169,10 +208,14 @@ def frame(title: str, version: str, get_logo_func=None):
                 sidebar_hint(label_key)
             nav_links.append({'link': link, 'icon': icon, 'patterns': [target], 'exact': True})
 
-            def _toggle() -> None:
+            def _open() -> None:
                 if 'closed' in branch_box.classes:
                     branch_box.classes(remove='closed')
                     chevron.name = 'expand_more'
+
+            def _toggle() -> None:
+                if 'closed' in branch_box.classes:
+                    _open()
                 else:
                     branch_box.classes(add='closed')
                     chevron.name = 'chevron_right'
@@ -191,7 +234,12 @@ def frame(title: str, version: str, get_logo_func=None):
                                 .style('width: 22px; display: inline-flex; justify-content: center;')
                             clabel = i18n.bind(ui.label(child_key.split('.')[-1].title()).classes('sidebar-label ml-1 flex-shrink-0'), child_key)
                             sidebar_labels.append(clabel)
-                    nav_links.append({'link': clink, 'icon': cicon, 'patterns': [child_target], 'exact': True})
+                    # Reveal the selection: applying the highlight calls
+                    # 'expand' so a deep link onto a CHILD page opens its
+                    # parent branch (the selection must be visible).
+                    nav_links.append({'link': clink, 'icon': cicon,
+                                      'patterns': [child_target], 'exact': True,
+                                      'expand': _open})
 
         # Whole-drawer scroll wrapper (fills the drawer height): the
         # scrollbar runs the full nav-bar and the sticky bottom hub stays
@@ -205,6 +253,15 @@ def frame(title: str, version: str, get_logo_func=None):
                          ['/examples', '/shipping', '/customer', '/production',
                           '/orders', '/pallets', '/packing', '/print-demo',
                           '/icons', '/design-system'])
+            # DCIM hub: every authenticated user can VIEW (writes are admin
+            # only and re-checked by the backend). The parent IS the
+            # overview; each section is its own sub-page in the branch
+            # (treeview, same UX as the Demo-3 probe).
+            add_nav_branch('/dcim', 'storage', 'nav.dcim', [
+                ('nav.dcim_sites',   '/dcim/sites'),
+                ('nav.dcim_devices', '/dcim/devices'),
+                ('nav.dcim_models',  '/dcim/models'),
+            ])
             from models.enums import UserRole as _Role
             if app.storage.user.get('role') == _Role.ADMIN.value:
                 add_nav_item('/jobs', 'list_alt', 'nav.jobs', ['/jobs'])
@@ -213,7 +270,11 @@ def frame(title: str, version: str, get_logo_func=None):
             # views/demo_content.py and the /demo-* routes in main.py.
             # Demo 3 carries expandable sub-links (treeview branches) — a UX
             # probe for grouping nav entries under a parent.
-            for _i in range(1, 9):
+            # Personal password vault (encrypted at rest — the Demo-1
+            # placeholder slot becomes a real feature).
+            add_nav_item('/passwords', 'password', 'nav.passwords',
+                         ['/passwords'])
+            for _i in range(2, 9):
                 if _i == 3:
                     add_nav_branch(f'/demo-{_i}', 'science', f'nav.demo_{_i}',
                                    [(f'nav.demo_{_i}_{_b}', f'/demo-{_i}/{_b}')
@@ -244,8 +305,18 @@ def frame(title: str, version: str, get_logo_func=None):
             for item in nav_links:
                 item['link'].classes(remove='nav-link-active')
                 item['icon'].classes(remove='nav-icon-active')
+            if active_item is None:
+                return  # URL outside the nav (e.g. /account): no highlight
             active_item['link'].classes(add='nav-link-active')
             active_item['icon'].classes(add='nav-icon-active')
+            # Entering a sub-page from the URL (deep link, reload, SPA
+            # navigation): the parent branch OPENS so the selection of the
+            # current URL is visible — a closed menu showed no selection
+            # at all. Manual toggles stay untouched (expand only runs on
+            # highlight application, never on a timer tick).
+            expander = active_item.get('expand')
+            if expander is not None:
+                expander()
 
         # highlight on click without a server round-trip
         for nav_item in nav_links:
@@ -265,6 +336,10 @@ def frame(title: str, version: str, get_logo_func=None):
                     if match:
                         apply_highlight(item)
                         return
+            # No nav item matches this URL (e.g. /account reached from the
+            # header dropdown): clear the highlight — leaving the previous
+            # page's item lit wrongly suggests we are still on that page.
+            apply_highlight(None)
 
         async def _watch_path() -> None:
             nonlocal _current_path
@@ -303,7 +378,7 @@ def frame(title: str, version: str, get_logo_func=None):
             handle_icon = ui.icon('chevron_left').classes('sidebar-collapse-handle-icon')
 
     # sync drawer width and labels to the persisted width
-    _sidebar_width = max(100, min(400, int(app.storage.user.get('sidebar-width', 240) or 240)))
+    _sidebar_width = max(56, min(400, int(app.storage.user.get('sidebar-width', 240) or 240)))
     _collapsed = _sidebar_width < 180
     left_drawer.props(f'width={_sidebar_width}')
     handle_icon.name = 'chevron_right' if _collapsed else 'chevron_left'

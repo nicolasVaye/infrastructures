@@ -376,6 +376,9 @@ def _users_tab(current_username: str) -> None:
                 target = service.get_user(uid)
                 new_password = service.reset_password(uid)
         except ValueError as exc:
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             await info_dialog(str(exc), title=t('users.not_possible'), danger=True)
             return
         audit_record(AuditAction.PASSWORD_RESET, target=target.username if target else str(uid))
@@ -414,6 +417,9 @@ def _users_tab(current_username: str) -> None:
                     with get_session() as session:
                         UserService(session).set_role(uid, role)
                 except ValueError as exc:
+                    from components.elevation import handle_write_error
+                    if handle_write_error(exc):
+                        return
                     await info_dialog(str(exc), title=t('users.not_possible'), danger=True)
                     return
                 audit_record(AuditAction.ROLE_CHANGED, target=user.username, details=role.value)
@@ -437,6 +443,9 @@ def _users_tab(current_username: str) -> None:
                     return
                 service.set_active(uid, not user.is_active)
         except ValueError as exc:
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             await info_dialog(str(exc), title=t('users.not_possible'), danger=True)
             return
         activated = not user.is_active
@@ -459,71 +468,72 @@ def _users_tab(current_username: str) -> None:
             with get_session() as session:
                 UserService(session).delete_user(uid)
         except ValueError as exc:
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             await info_dialog(str(exc), title=t('users.not_possible'), danger=True)
             return
         audit_record(AuditAction.USER_DELETED, target=name)
         notify(t('users.deleted').format(name=name), type='warning')
         _reload()
 
-    # Create dialog — labeled fields + tooltips, all three roles offered.
+    # Create dialog — EditDialog shell: required username (red label +
+    # save blocked instead of the old warning toast), dirty-gated save.
     def _open_create_dialog() -> None:
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-4'):
-            ui.label(t('users.create_new')).classes('section-title')
+        from components.edit_dialog import EditDialog
+        dlg = EditDialog(t('users.create_new'))
+        username = dlg.text(t('users.col.user'),
+                            placeholder='jane.doe', required=True) \
+            .tooltip(t('users.tip.username'))
+        role = dlg.select(
+            t('users.col.role'),
+            options={
+                UserRole.USER.value: _role_label(UserRole.USER.value),
+                UserRole.OPERATOR.value: _role_label(UserRole.OPERATOR.value),
+                UserRole.ADMIN.value: _role_label(UserRole.ADMIN.value),
+            },
+            value=UserRole.USER.value) \
+            .tooltip(t('users.tip.role_field'))
 
-            ui.label(t('users.col.user')).classes('field-label')
-            username = ui.input(placeholder='jane.doe').props('outlined dense').classes('w-full') \
-                .tooltip(t('users.tip.username'))
-
-            ui.label(t('users.col.role')).classes('field-label')
-            role = ui.select(
-                options={
-                    UserRole.USER.value: _role_label(UserRole.USER.value),
-                    UserRole.OPERATOR.value: _role_label(UserRole.OPERATOR.value),
-                    UserRole.ADMIN.value: _role_label(UserRole.ADMIN.value),
-                },
-                value=UserRole.USER.value,
-            ).props('outlined dense').classes('w-full').tooltip(t('users.tip.role_field'))
-
+        with dlg.card:
             # Short description of the currently selected role
-            role_hint = ui.label(t(_ROLE_DESC_KEY[UserRole.USER.value])).classes('text-xs text-muted')
+            role_hint = ui.label(t(_ROLE_DESC_KEY[UserRole.USER.value])) \
+                .classes('text-xs text-muted')
             role.on_value_change(lambda e: role_hint.set_text(t(_ROLE_DESC_KEY.get(e.value,
                  _ROLE_DESC_KEY[UserRole.USER.value]))))
-
             with ui.element('div').classes(
                 'w-full p-2').style('background: var(--faint); border-radius: 6px;'):
                 with ui.row().classes('items-center gap-2'):
                     ui.icon('info', size='0.9rem').classes('text-muted')
                     ui.label(t('users.initial_pw')).classes('text-xs text-muted')
 
-            async def create() -> None:
-                name = (username.value or '').strip()
-                if not name:
-                    notify(t('users.enter_username'), type='warning')
+        async def create() -> None:
+            name = (username.value or '').strip()
+            try:
+                with get_session() as session:
+                    service = UserService(session)
+                    if service.get_user_by_username(name) is not None:
+                        notify(t('users.exists').format(name=name), type='negative')
+                        return
+                    _, initial_password = service.create_user(
+                        name, role=UserRole(role.value))
+            except ValueError as exc:
+                from components.elevation import handle_write_error
+                if handle_write_error(exc):
                     return
-                try:
-                    with get_session() as session:
-                        service = UserService(session)
-                        if service.get_user_by_username(name) is not None:
-                            notify(t('users.exists').format(name=name), type='negative')
-                            return
-                        _, initial_password = service.create_user(
-                            name, role=UserRole(role.value))
-                except ValueError as exc:
-                    notify(str(exc), type='negative')
-                    return
-                audit_record(AuditAction.USER_CREATED, target=name, details=role.value)
-                # The initial password is generated server-side (random,
-                # one-time): show it to the admin exactly once.
-                notify(t('users.created_pw').format(pw=initial_password or '—'),
-                       type='positive')
-                dialog.close()
-                _reload()
+                notify(str(exc), type='negative')
+                return
+            audit_record(AuditAction.USER_CREATED, target=name, details=role.value)
+            # The initial password is generated server-side (random,
+            # one-time): show it to the admin exactly once.
+            notify(t('users.created_pw').format(pw=initial_password or '—'),
+                   type='positive')
+            dlg.close()
+            _reload()
 
-            with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.cancel'), on_click=dialog.close).classes('button button-secondary')
-                ui.button(t('common.create'), on_click=create).classes('button button-primary')
-
-        dialog.open()
+        dlg.track(username, role)
+        dlg.footer(create, save_label=t('common.create'))
+        dlg.open()
 
     with ui.row().classes('w-full justify-end mb-3'):
         ui.button(t('users.create'), icon='person_add', on_click=_open_create_dialog) \
@@ -606,7 +616,14 @@ def _roles_tab() -> None:
                             ui.icon('shield').style('font-size:1rem;color:#f59e0b') \
                                 .tooltip(t('roles.tip.protected'))
 
-                    ui.label(r.get('description') or t(desc_key)).classes('text-sm mb-4')
+                    # The three catalog roles carry I18N descriptions; the
+                    # DB `description` column is seeded ENGLISH and used to
+                    # override the locale here (bug: French UI showing
+                    # "Full administration..."). Only an UNKNOWN/custom
+                    # role falls back to its stored description.
+                    ui.label(t(desc_key) if r['name'] in _ROLE_DESC_KEY
+                             else (r.get('description') or '')) \
+                        .classes('text-sm mb-4')
 
                     ui.element('div').classes('divider mt-0 mb-2')
                     with ui.row().classes('items-center justify-between'):

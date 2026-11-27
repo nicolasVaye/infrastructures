@@ -22,6 +22,7 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/test.db")
     monkeypatch.setenv("JWT_SECRET", "x" * 40)
     monkeypatch.setenv("INSECURE_DEV", "1")
+    monkeypatch.setenv("ADMIN_2FA_REQUIRED", "0")
 
     from app.core import config
     config.get_settings.cache_clear()
@@ -111,7 +112,7 @@ async def test_idp_crud_requires_admin(client: AsyncClient):
 
 async def test_local_login_rejects_passwordless_accounts(client: AsyncClient, monkeypatch):
     """A user without a local password hash (OIDC) cannot log in locally."""
-    auth = await _admin_auth(client)
+    await _admin_auth(client)  # side effects kept: no token needed here
 
     # insert an OIDC-style user directly through the DB layer
     from app.core.db import (RoleRecord, UserRecord, get_session_factory)

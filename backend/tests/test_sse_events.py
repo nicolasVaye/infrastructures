@@ -77,10 +77,10 @@ async def test_stream_resyncs_when_replay_window_exceeded():
         events._fanout(json.dumps({"type": "ping", "n": n}))
     assert events._ring[0][0] == 11  # window evicted events 1..10
     stream = events._event_stream(last_id=0)
-    first = await stream.__anext__()   # retry/connected frame
+    await stream.__anext__()  # retry/connected frame (consumed, unused)
     second = await stream.__anext__()  # first data frame
     assert second.startswith("id: 0\n")
     assert json.loads(second.split("data: ")[1].split("\n")[0])["type"] == "_resync"
     # The replayable tail is still delivered after the marker.
     third = await stream.__anext__()
-    assert third.startswith(f"id: 11\n")
+    assert third.startswith("id: 11\n")

@@ -32,9 +32,21 @@ from services import i18n
 _CSS_PATH = Path(__file__).parent / 'assets' / 'css' / 'global-css.css'
 
 
+_SHARED_HEAD_ADDED = False
+
+
 def _add_global_css(shared: bool = False) -> None:
+    # The shared head HTML is NOT idempotent in NiceGUI: with_base_layout
+    # runs on every page build and each call appended ANOTHER <link> —
+    # after ~10 navigations the stylesheet was loaded 10 times (every rule
+    # fought itself 10-fold). The guard keeps ONE link per browser load.
+    global _SHARED_HEAD_ADDED
+    if shared and _SHARED_HEAD_ADDED:
+        return
     version = int(_CSS_PATH.stat().st_mtime)
     ui.add_head_html(f'<link rel="stylesheet" href="/assets/css/global-css.css?v={version}">', shared=shared)
+    if shared:
+        _SHARED_HEAD_ADDED = True
 
 # Configure application-wide rolling logging before anything else emits records
 setup_logging()
@@ -82,8 +94,75 @@ async def set_sidebar_width(request: Request) -> Response:
         width = int(payload.get('width', 240))
     except Exception:  # noqa: BLE001  malformed payloads fall back to default
         width = 240
-    width = max(100, min(400, width))
-    app.storage.user['sidebar-width'] = width
+    width = max(56, min(400, width))  # 56 = icon-only mini width
+    from core.database import set_ui_pref
+    set_ui_pref('sidebar-width', width)  # local storage + backend JSON
+    return Response(content='{"ok": true}', media_type='application/json')
+
+
+@app.post('/dcim-plan-widths')
+async def set_dcim_plan_widths(request: Request) -> Response:
+    """Persist one /dcim column state (vertical splitters):
+    side='left' = the tree selection box, side='right' = the property
+    panel. ``width`` = the dragged column width; ``collapsed`` = the
+    splitter was CLICKED (mini strip) — stored separately so the last
+    real width survives a collapse."""
+    try:
+        payload = await request.json()
+        side = payload.get('side')
+        # PER-PAGE keys: the column widths are separate for /dcim/sites
+        # and /dcim/racks (the plain keys remain as the fallback).
+        page = payload.get('page') if payload else 'racks'
+        page = page if page in ('sites', 'racks') else 'racks'
+    except Exception:  # noqa: BLE001
+        return Response(content='{"ok": false}', media_type='application/json')
+    from core.database import set_ui_pref
+    if side in ('left', 'right'):
+        if 'collapsed' in payload:
+            set_ui_pref(f'dcim-collapsed-{side}-{page}',
+                        bool(payload.get('collapsed')))
+        if payload.get('width'):
+            width = max(48, min(520, int(payload['width'])))
+            key = (f'dcim-tree-width-{page}' if side == 'left'
+                   else f'dcim-panel-width-{page}')
+            set_ui_pref(key, width)
+    return Response(content='{"ok": true}', media_type='application/json')
+
+
+@app.post('/dcim-plan-height')
+async def set_dcim_plan_height(request: Request) -> Response:
+    """Persist the measured PLAN AREA height (the .room-plan-wrap, which
+    fills the full-height middle pane on /dcim/sites: row height minus
+    the toggle row and the plan header card), so the room-plan fit scale
+    follows the real pane (the __planSizeRow JS in _PLAN_JS posts it on
+    resize and on entering plan mode)."""
+    try:
+        payload = await request.json()
+        height = int(payload.get('height', 420))
+    except Exception:  # noqa: BLE001
+        height = 420
+    height = max(200, min(2400, height))
+    from core.database import set_ui_pref
+    set_ui_pref('dcim-plan-height', height)
+    return Response(content='{"ok": true}', media_type='application/json')
+
+
+@app.post('/dcim-map-size')
+async def set_dcim_map_size(request: Request) -> Response:
+    """Persist the measured LEAFLET viewport size (clientWidth/Height in
+    px), posted by _MAP_SIZE_JS on map init, window resize and splitter
+    drags (ResizeObserver). The server needs it to tell whether a
+    selected site/room is ALREADY inside the viewport, so selecting it
+    does not recenter/re-zoom the map when unnecessary (v7.65)."""
+    try:
+        payload = await request.json()
+        w = max(0, min(4000, int(payload.get('w') or 0)))
+        h = max(0, min(4000, int(payload.get('h') or 0)))
+    except Exception:  # noqa: BLE001
+        w = h = 0
+    if w and h:
+        from core.database import set_ui_pref
+        set_ui_pref('dcim-map-size', {'w': w, 'h': h})
     return Response(content='{"ok": true}', media_type='application/json')
 
 
@@ -141,6 +220,41 @@ async def user_avatar(user_id: int) -> Response:
     return _Resp(
         content=raw.content, media_type=raw.headers.get('content-type') or 'image/png',
         headers={'Cache-Control': 'private, max-age=86400'},
+    )
+
+
+@app.get('/dcim-attachment/{attachment_id}')
+async def dcim_attachment(attachment_id: int, inline: bool = False) -> Response:
+    """Proxy a DCIM document download (quote, PO, maintenance, invoice, photos).
+
+    Same pattern as /avatar: the browser download request carries only the
+    session cookie; the viewer's backend token is forwarded server-side and
+    the backend enforces authentication. The Content-Disposition returned
+    by the API already carries the original filename. `?inline=1` serves the
+    attachment inline (<img> display: model photos in the rack elevation map)
+    instead of forcing a download.
+    """
+    from fastapi.responses import Response as _Resp
+    from core.database import make_client, sync_tokens_to_storage
+
+    client = make_client()
+    try:
+        raw = client.get_raw(f'/dcim/attachments/{attachment_id}/download')
+    except Exception:  # noqa: BLE001 — backend down / auth expired / 404
+        return _Resp(status_code=404)
+    finally:
+        sync_tokens_to_storage(client)
+        client.close()
+    return _Resp(
+        content=raw.content,
+        media_type=raw.headers.get('content-type') or 'application/octet-stream',
+        headers={
+            'Content-Disposition':
+                ('inline' if inline else
+                 raw.headers.get('content-disposition')
+                 or f'attachment; filename="attachment-{attachment_id}"'),
+            'Cache-Control': 'private, no-cache',
+        },
     )
 
 
@@ -232,6 +346,7 @@ from views import (
     icons_content,
     examples_content,
     demo_content,
+    passwords_content,
     settings_content,
     user_settings_content,
     users_content,
@@ -239,6 +354,7 @@ from views import (
     sessions_content,
     jobs_content,
     idps_content,
+    dcim_content,
     print_demo_content,
 )
 import views.login_content  # noqa: F401  registers the /login route
@@ -339,7 +455,7 @@ window.addEventListener('storage', function (e) {
 
 
 # Sidebar splitter: the vertical handle on the drawer's right border can be
-# DRAGGED to resize the nav bar live (100–400 px) or CLICKED to toggle between
+# DRAGGED to resize the nav bar live (56–400 px) or CLICKED to toggle between
 # icon-only (100 px) and standard (240 px) width. Everything happens in the
 # browser for smoothness; only the final width is POSTed to /sidebar-width so
 # the server-side render (and every other tab of the same user) restores it.
@@ -347,7 +463,12 @@ window.addEventListener('storage', function (e) {
 # labels, otherwise the labels collapse to icons and the hover hints show.
 _SIDEBAR_SPLITTER_JS = '''<script>
 (function () {
-  var MINW = 100, MAXW = 400, TOGGLE = 240, WIDE = 180;
+  var MINW = 56, MAXW = 400, TOGGLE = 240, WIDE = 180;
+  // Must match the drawer's breakpoint=1024 prop (header.py): below it
+  // Quasar switches the drawer to overlay/mobile mode and owns its width —
+  // our inline overrides only apply in standard mode.
+  var BREAKPOINT = 1024;
+  function inStandardMode() { return window.innerWidth >= BREAKPOINT; }
 
   // Last width APPLIED to the drawer (its CSS target). getBoundingClientRect
   // must never feed a new gesture: mid-animation it returns a transient
@@ -431,19 +552,42 @@ _SIDEBAR_SPLITTER_JS = '''<script>
       // themselves).
       if (typeof ResizeObserver !== 'undefined') {
         var ro = new ResizeObserver(function () {
-          if (dragging || follower) { return; }
+          if (dragging || follower || !currentW) { return; }
           var d = get('.q-drawer--left');
           if (!d) { return; }
           var w = Math.round(d.getBoundingClientRect().width);
           if (!w || w === currentW) { return; }
-          // Adopt the restored width live and persist it so the model,
-          // the storage and the UI all agree again.
-          apply(Math.min(MAXW, Math.max(MINW, w)), true);
+          // FOREIGN width change (Quasar re-rendering the drawer at its
+          // MODEL width after a breakpoint round-trip, e.g. window shrunk
+          // below 1024 then maximized): our currentW is the user's truth —
+          // RE-ASSERT it, do NOT adopt the model's width (adopting+persisting
+          // silently undid the user's collapse to mini after a maximize).
+          if (inStandardMode()) { apply(currentW, false); }
         });
         ro.observe(drawer);
       }
     } else if (++tries > 150) { clearInterval(initTimer); }
   }, 200);
+
+  // QLayout re-asserts .q-page-container's padding-left from the drawer's
+  // MODEL width on EVERY window resize (maximize included) — our inline
+  // padding is overwritten while the drawer element keeps our inline width:
+  // drawer 56 px + padding 240 px = the big empty gap between nav-bar and
+  // content after maximizing a collapsed sidebar. Re-assert both inline
+  // values from currentW after each resize (rAF + a debounced pass, so we
+  // run AFTER QLayout's own resize handler whatever the registration order),
+  // but only in standard mode — in overlay/mobile mode Quasar owns the layout.
+  function reassert() {
+    if (dragging || follower || !currentW) { return; }
+    if (!inStandardMode()) { return; }
+    apply(currentW, false);
+  }
+  var resizeT = 0;
+  window.addEventListener('resize', function () {
+    requestAnimationFrame(reassert);
+    if (resizeT) { clearTimeout(resizeT); }
+    resizeT = setTimeout(reassert, 150);
+  });
 
   var dragging = false, moved = false, startX = 0, startW = TOGGLE;
 
@@ -518,12 +662,21 @@ def with_base_layout(route_handler):
         from services import theme as theme_service
         theme_service.apply(theme_service.current())
         _add_global_css(shared=True)
-        ui.add_head_html('<link rel="stylesheet" href="/assets/css/icons.css">', shared=True)
-        ui.add_head_html(_LOGOUT_WATCHER_JS, shared=True)
+        if not getattr(_add_global_css, '_icons_added', False):
+            ui.add_head_html('<link rel="stylesheet" href="/assets/css/icons.css">', shared=True)
+            ui.add_head_html(_LOGOUT_WATCHER_JS, shared=True)
+            _add_global_css._icons_added = True
 
         # Preload avoids a layout-shift flash when the sidebar logo first renders
         ui.add_head_html('<link rel="preload" href="/logo" as="image">')
 
+
+
+        # Merge the durable per-user UI prefs (backend JSON) into the
+        # session storage BEFORE any default is applied — once per session.
+        if app.storage.user.get('authenticated', False):
+            from core.database import load_ui_prefs
+            load_ui_prefs()
         if 'sidebar-width' not in app.storage.user:
             app.storage.user['sidebar-width'] = 240
         ui.add_head_html(_SIDEBAR_SPLITTER_JS, shared=True)
@@ -533,11 +686,20 @@ def with_base_layout(route_handler):
         # redirects to /login when it happens — hence the short interval.
         if app.storage.user.get('authenticated', False):
             from services import api_client
-            ui.timer(15.0, api_client.heartbeat)
+            from views._common import debug_timer
+            debug_timer(15.0, api_client.heartbeat, 'heartbeat',
+                        page_scoped=False)
             # Live push (SSE per tab): instant propagation of avatar/name
             # changes, session revocations and job updates.
             from services import events_client
             events_client.install_event_listener()
+            # Admin elevation dialog (2FA): created once per client in
+            # the stable layout context so any 403 handler can open it.
+            # install() also primes the elevation gauge poll — the gauge
+            # itself lives in the header account button's background.
+            from components.elevation import ensure_dialog, install
+            ensure_dialog()
+            install()
 
         # Identity propagation across tabs: app.storage.user is per-BROWSER,
         # so a login or logout performed in ANOTHER tab swaps the identity
@@ -553,6 +715,16 @@ def with_base_layout(route_handler):
             return (app.storage.user.get('user_id'),
                     app.storage.user.get('role'))
 
+        # Stable container for dialogs opened from refreshable contexts:
+        # NiceGUI's Dialog attaches a weakref canary to its CREATION context
+        # — a dialog created inside a @ui.refreshable is GC'd (self-deletes)
+        # on the next refresh, and repeated opens pile up in the refreshable
+        # (the 2FA QR stacking bug). Re-registered on EVERY page build (same
+        # pattern as dcim_content) so the anchor always lives in the CURRENT
+        # layout, which page refreshes never clear. Pages with their own
+        # anchor (dcim) overwrite it after this, at body-build time.
+        app.storage.client['dialog_anchor'] = ui.column()
+
         app.storage.client['identity_seen'] = _identity_fingerprint()
 
         def _watch_identity() -> None:
@@ -562,7 +734,9 @@ def with_base_layout(route_handler):
                 logger.info('Identity changed from another tab — reloading page')
                 ui.run_javascript('window.location.reload()')
 
-        ui.timer(2.0, _watch_identity)
+        from views._common import debug_timer as _debug_timer
+        _debug_timer(2.0, _watch_identity, 'identity-watch',
+                     page_scoped=False)
 
         with header.frame(title=appName, version=appVersion):
             # Server-side page build time — the best proxy for the
@@ -593,6 +767,15 @@ def with_base_layout(route_handler):
 @ui.page('/')
 @with_base_layout
 def root():
+    from nicegui import context
+    from components.notifications import dismiss_toast
+    # Persistent toasts live on <body> and SURVIVE the SPA navigation, and
+    # with_base_layout runs only ONCE per browser load (all pages are
+    # sub_pages of this single route). The router hook is the only place
+    # that fires on every URL change: kill the DCIM "move in progress"
+    # toast there — a move mode never belongs to the next URL.
+    context.client.sub_pages_router.on_path_changed(
+        lambda _path: dismiss_toast('dcim-move-toast'))
     ui.sub_pages({
     '/': index,
     '/design-system': design_system,
@@ -608,7 +791,13 @@ def root():
     '/settings'   : settings,
     '/account'    : account,
     '/jobs'       : jobs_list,
-    **{f'/demo-{i}': (lambda i=i: _localized(demo_content.content, i)) for i in range(1, 9)},
+    '/dcim'       : dcim_page,
+    '/dcim/sites' : dcim_sites_page,
+    '/dcim/racks' : dcim_racks_page,   # legacy URL -> redirects to /dcim/sites
+    '/dcim/devices': dcim_devices_page,
+    '/dcim/models': dcim_models_page,
+    **{f'/demo-{i}': (lambda i=i: _localized(demo_content.content, i)) for i in range(2, 9)},
+    '/passwords' : passwords,
     '/demo-3/{branch}': demo_branch,
     })
 
@@ -646,6 +835,10 @@ def packing():
 def icons():
     _localized(icons_content.content)
 
+def passwords():
+    _localized(passwords_content.content)
+
+
 def print_demo():
     _localized(print_demo_content.content)
 
@@ -678,6 +871,27 @@ def jobs_list():
     if _admin_guard():
         return
     _localized(jobs_content.content)
+
+
+def dcim_page(page: str = 'overview'):
+    """DCIM hub: every authenticated user can VIEW; writes are admin-only
+    (gated in the view AND re-checked by the backend). /dcim is the
+    overview; each section is its own sub-page (sidebar sub-menu)."""
+    _localized(dcim_content.content, page=page)
+
+def dcim_sites_page():
+    dcim_page('sites')
+
+def dcim_racks_page():
+    # v8: /dcim/racks is merged into /dcim/sites (Carte/Plan toggle) —
+    # keep the old URL alive as a redirect so bookmarks don't 404.
+    ui.navigate.to('/dcim/sites')
+
+def dcim_devices_page():
+    dcim_page('devices')
+
+def dcim_models_page():
+    dcim_page('models')
 
 def production_search(searchFilter):
     _localized(production_content.content, searchFilter=searchFilter)

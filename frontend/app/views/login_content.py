@@ -5,9 +5,11 @@ roles and sessions); the frontend stores the returned JWTs in its session
 storage and shows the account dropdown / pages based on the /auth/me payload.
 """
 
+import json
 import logging
 import time
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import Request  # noqa: F401  (injected by NiceGUI into page handlers)
 from nicegui import app, ui
@@ -16,7 +18,7 @@ from core.security import is_locked, record_attempt
 from services import api_client
 from services.api_client import AuthenticationError
 from components.notifications import notify
-from services.i18n import t
+from services.i18n import (LANGUAGES, apply_stored_language, current_language, set_language, t)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,41 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
         ui.navigate.to(redirect_to)
         return
 
+    # Language of the ANONYMOUS login page: ?lang=xx wins, then the
+    # browser's Accept-Language, then the stored/default language. We only
+    # reach this point when NOT authenticated, so a stored language can
+    # only be stale (previous session) — Accept-Language must win over it.
+    # Once logged in, the account's own language takes over (try_login).
+    q_lang = request.query_params.get('lang', '')
+    if q_lang in LANGUAGES:
+        set_language(q_lang)
+    else:
+        for part in request.headers.get('Accept-Language', '').split(','):
+            code = part.split(';')[0].strip().lower()
+            for cand in (code, code[:2]):
+                if cand in LANGUAGES:
+                    set_language(cand)
+                    break
+            else:
+                continue
+            break
+
+    # Client-side fallback: some browsers (Firefox + service worker, or a
+    # navigator.language that diverges from the Accept-Language the server
+    # saw) end up with a wrong server-side guess. If no explicit ?lang= is
+    # present and navigator.language says otherwise, reload ONCE with the
+    # explicit param (the guard prevents any redirect loop).
+    ui.add_head_html(
+        '<script>(function(){'
+        'var q=new URLSearchParams(location.search);'
+        'if(q.get("lang"))return;'
+        'var cur=' + json.dumps(current_language()) + ';'
+        'var nav=(navigator.language||"").toLowerCase();'
+        'var sup=' + json.dumps(list(LANGUAGES)) + ';'
+        'var cand=sup.indexOf(nav)>=0?nav:(sup.indexOf(nav.slice(0,2))>=0?nav.slice(0,2):null);'
+        'if(cand&&cand!==cur){q.set("lang",cand);location.replace("/login?"+q.toString());}'
+        '})();</script>')
+
     # Capture IP at page-load time (HTTP context), not in the click handler
     forwarded_for = request.headers.get('X-Forwarded-For', '')
     client_ip: str = forwarded_for.split(',')[0].strip() if forwarded_for else (
@@ -55,7 +92,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
 
     async def try_login() -> None:
         if not username.value or not password.value:
-            notify('Please enter username and password.', type='warning')
+            notify(t('login.enter_credentials'), type='warning')
             return
 
         # Rate-limit by IP and by targeted username so neither a single source
@@ -93,6 +130,8 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
             'login_at': now_ts,
             'last_activity': now_ts,
         })
+        # The account's own language takes over from the ?lang= choice
+        apply_stored_language()
         # Kick off the first heartbeat so the user shows up as connected
         await api_client.heartbeat()
         ui.navigate.to('/change-password' if user['must_change_password'] else redirect_to)
@@ -121,6 +160,8 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
     # client-side from the localStorage breadcrumb instead. The tab that
     # initiated the logout recognises its own nonce (sessionStorage) and
     # sees no banner.
+    ui.add_head_html('<script>window.__LOGIN_BANNER_TEXT = '
+                     + json.dumps(t('login.msg_revoked')) + ';</script>')
     ui.add_head_html('''<script>
 (function () {
   var t = localStorage.getItem('infra-logout-at');
@@ -129,7 +170,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
     localStorage.removeItem('infra-logout-at');
     function show() {
       var d = document.createElement('div');
-      d.textContent = 'You were logged out from another tab or session. Please log in again.';
+      d.textContent = window.__LOGIN_BANNER_TEXT;
       d.style.cssText = 'position:fixed;top:18px;left:50%;transform:translateX(-50%);'
         + 'z-index:9999;background:#f59e0b;color:#fff;padding:10px 20px;border-radius:8px;'
         + 'font-family:sans-serif;font-size:14px;box-shadow:0 2px 10px rgba(0,0,0,.25);'
@@ -152,6 +193,21 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
             else t('login.msg_expired')
         )
         ui.timer(0.5, lambda m=_msg: notify(m, type='warning', duration=7000), once=True)
+
+    def _switch_lang(e) -> None:
+        q = {'lang': e.value}
+        if redirect_to != '/':
+            q['redirect_to'] = redirect_to
+        if reason:
+            q['reason'] = reason
+        ui.navigate.to('/login?' + urlencode(q))
+
+    with ui.row().classes('absolute top-0 right-0 q-pa-md').style('z-index:10;'):
+        ui.select(LANGUAGES, value=current_language(), on_change=_switch_lang) \
+            .props('dense outlined options-dense') \
+            .classes('login-lang-select') \
+            .style('min-width:140px;background:rgba(255,255,255,.9);'
+                   'border-radius:6px;')
 
     with ui.column().classes('absolute-center items-center gap-2').style(
         'min-height: 70vh; width: 100%; padding: 1rem;'
@@ -212,9 +268,10 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
                             app.storage.user['oidc_state'] = data['state']
                             ui.navigate.to(data['authorize_url'], new_tab=False)
 
-                        ui.button(f"Sign in with {_p['name']}", icon='key',
+                        ui.button(t('login.oidc_sign_in').format(name=_p['name']), icon='key',
                                   on_click=_oidc_login, color='white') \
                             .props('no-caps outline') \
                             .classes('button w-full mt-2')
 
-        ui.label(f'© {get_current_year()} Infrastructure').classes('text-xs text-muted mt-6')
+        ui.label(t('login.copyright').format(year=get_current_year())) \
+            .classes('text-xs text-muted mt-6')

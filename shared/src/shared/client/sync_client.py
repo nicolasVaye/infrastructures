@@ -13,7 +13,16 @@ from shared.client.async_client import ApiError
 
 
 class SyncClient:
-    """Synchronous httpx client with JWT handling and automatic refresh."""
+    """Synchronous httpx client with JWT handling and automatic refresh.
+
+    Every call is TIMED and logged (``perf`` logger, INFO): one line per
+    REST request with its duration lets `docker compose logs frontend |
+    grep perf` answer "which page calls what, how often, how slow" —
+    the basis of TO_DO.perfs. Slow calls (>200 ms) are logged at
+    WARNING so they stand out.
+    """
+
+    SLOW_MS = 200.0
 
     def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
         self._http = httpx.Client(
@@ -37,6 +46,9 @@ class SyncClient:
         return self._access_token is not None
 
     def request(self, method: str, path: str, *, auth: bool = True, **kwargs) -> dict | list | None:
+        import logging
+        import time as _time
+        _t0 = _time.perf_counter()
         headers = kwargs.pop("headers", {})
         if auth and self._access_token:
             headers["Authorization"] = f"Bearer {self._access_token}"
@@ -44,6 +56,11 @@ class SyncClient:
         if response.status_code == 401 and auth and self._refresh_token and self._refresh():
             headers["Authorization"] = f"Bearer {self._access_token}"
             response = self._http.request(method, path, headers=headers, **kwargs)
+        _ms = (_time.perf_counter() - _t0) * 1000
+        _log = logging.getLogger("perf")
+        (_log.warning if _ms > self.SLOW_MS else _log.info)(
+            "REST %s %s -> %s in %.1f ms", method, path,
+            response.status_code, _ms)
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail", response.text)

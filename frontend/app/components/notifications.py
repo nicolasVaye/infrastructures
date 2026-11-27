@@ -73,13 +73,20 @@ _JS = """
     <div class="toast-body">
       <span class="toast-icon toast-icon-${{type}}">${{icon}}</span>
       <div class="toast-content">
-        <span class="toast-title">${{title}}</span>
-        <span class="toast-message">${{message}}</span>
+        <span class="toast-title"></span>
+        <span class="toast-message"></span>
       </div>
       <button class="toast-close">&#xeb55;</button>
     </div>
     <div class="toast-progress toast-progress-${{type}}" style="width:100%"></div>
   `;
+  // SECURITY: title/message carry user-controlled content (object names,
+  // backend details). Rendering them via textContent makes any HTML in
+  // them inert — the old ${{...}} interpolation executed it (stored XSS:
+  // a rack named <img src=x onerror=...> would run in every admin's
+  // browser on the next delete-blocked toast).
+  toast.querySelector('.toast-title').textContent = title;
+  toast.querySelector('.toast-message').textContent = message;
 
   container.appendChild(toast);
 
@@ -130,26 +137,26 @@ class _OngoingNotification:
         self._id = toast_id
 
     def dismiss(self) -> None:
-        ui.run_javascript(f"""
-        (function() {{
-          const el = document.getElementById({self._id!r});
-          if (el) {{
-            el.classList.add('toast-out');
-            el.addEventListener('animationend', () => el.remove(), {{once: true}});
-          }}
-        }})();
-        """)
+        dismiss_toast(self._id)
 
 
-def notify_ongoing(message: str, title: str = 'Loading', position: str | None = None) -> _OngoingNotification:
-    """Show a persistent spinner toast. Returns a handle with .dismiss()."""
-    toast_id = f'toast-ongoing-{uuid.uuid4().hex[:8]}'
+def notify_ongoing(message: str, title: str = 'Loading', position: str | None = None,
+                   toast_id: str | None = None, type: str = 'default') -> _OngoingNotification:
+    """Show a persistent spinner toast. Returns a handle with .dismiss().
+    ``toast_id``: fixed DOM id for the toast — a PERSISTENT toast meant to
+    be dismissed from ANOTHER page build (e.g. after a SPA navigation)
+    must have one (any element left with that id is removed first)."""
+    toast_id = toast_id or f'toast-ongoing-{uuid.uuid4().hex[:8]}'
     pos = position or DEFAULT_POSITION
     pos = pos if pos in _POS_CSS else 'bottom-right'
     pos_css = _POS_CSS[pos]
     container_id = f'toast-container-{pos}'
+    toast_type = type if type in _ICONS else 'default'
     ui.run_javascript(f"""
     (function() {{
+      // a re-issued toast replaces the stale element with the same id
+      const stale = document.getElementById({toast_id!r});
+      if (stale) stale.remove();
       let container = document.getElementById({container_id!r});
       if (!container) {{
         container = document.createElement('div');
@@ -157,20 +164,44 @@ def notify_ongoing(message: str, title: str = 'Loading', position: str | None = 
         container.style.cssText = 'position:fixed;z-index:99999;display:flex;gap:10px;pointer-events:none;{pos_css}';
         document.body.appendChild(container);
       }}
+      // title/message are spliced as JS STRING LITERALS (repr): raw text
+      // with quotes/backticks would break the template literal below.
+      const title = {title!r};
+      const message = {message!r};
+      const toast_type = {type!r};
       const toast = document.createElement('div');
-      toast.className = 'toast';
+      toast.className = 'toast' + {(' toast-solid-' + toast_type) if toast_type != 'default' else ''!r};
       toast.id = {toast_id!r};
       toast.innerHTML = `
-        <div class="toast-accent toast-accent-default"></div>
+        <div class="toast-accent toast-accent-${{toast_type}}"></div>
         <div class="toast-body">
           <span class="toast-spinner"></span>
           <div class="toast-content">
-            <span class="toast-title">{title}</span>
-            <span class="toast-message">{message}</span>
+            <span class="toast-title"></span>
+            <span class="toast-message"></span>
           </div>
         </div>
       `;
+      // SECURITY: textContent, not HTML (see the notify template).
+      toast.querySelector('.toast-title').textContent = title;
+      toast.querySelector('.toast-message').textContent = message;
       container.appendChild(toast);
     }})();
     """)
     return _OngoingNotification(toast_id)
+
+
+def dismiss_toast(toast_id: str) -> None:
+    """Dismiss a toast by DOM id — no handle needed. Used to kill a
+    persistent toast after a SPA navigation left it in the DOM (the
+    toasts live on <body>, outside NiceGUI's page container, so they
+    survive page changes)."""
+    ui.run_javascript(f"""
+    (function() {{
+      const el = document.getElementById({toast_id!r});
+      if (el) {{
+        el.classList.add('toast-out');
+        el.addEventListener('animationend', () => el.remove(), {{once: true}});
+      }}
+    }})();
+    """)

@@ -16,6 +16,7 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/test.db")
     monkeypatch.setenv("JWT_SECRET", "x" * 40)
     monkeypatch.setenv("INSECURE_DEV", "1")
+    monkeypatch.setenv("ADMIN_2FA_REQUIRED", "0")
 
     # reset cached settings/engine so env changes take effect
     from app.core import config
@@ -34,6 +35,39 @@ async def client(tmp_path, monkeypatch):
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         yield client
+
+
+async def test_ui_prefs_merge_and_persist(client: AsyncClient):
+    """GET/PUT /me/ui-prefs: per-user JSON blob, shallow-merged key by key
+    (the frontend persists one pref at a time — splitter drags...), empty
+    by default, 401 without a token."""
+    resp = await client.get("/me/ui-prefs")
+    assert resp.status_code == 401
+
+    login = await client.post("/auth/login",
+                              json={"username": "admin", "password": "admin"},
+                              headers={"X-Client-Label": "pytest"})
+    assert login.status_code == 200
+    auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    resp = await client.get("/me/ui-prefs", headers=auth)
+    assert resp.status_code == 200
+    assert resp.json()["prefs"] == {}
+
+    # one key at a time, merged — not replaced
+    resp = await client.put("/me/ui-prefs", json={"sidebar-width": 260},
+                            headers=auth)
+    assert resp.status_code == 200
+    assert resp.json()["prefs"] == {"sidebar-width": 260}
+    resp = await client.put("/me/ui-prefs",
+                            json={"dcim-middle-mode": "map"}, headers=auth)
+    assert resp.json()["prefs"] == {"sidebar-width": 260,
+                                    "dcim-middle-mode": "map"}
+
+    # a fresh GET (new "browser") sees the persisted blob
+    resp = await client.get("/me/ui-prefs", headers=auth)
+    assert resp.json()["prefs"]["dcim-middle-mode"] == "map"
+    assert resp.json()["prefs"]["sidebar-width"] == 260
 
 
 async def test_login_flow_and_jobs(client: AsyncClient):

@@ -6,7 +6,13 @@
 // handler below deletes any older cache name, so every client picks the new
 // files on the FIRST load after the service worker refreshes (otherwise the
 // stale-while-revalidate strategy below keeps serving the previous CSS/JS).
-const CACHE = 'nicestack-v7.46.7';
+// v7.65.0: asset entries are now keyed by PATHNAME (see fetch handler) —
+// before, cache.match(req, {ignoreSearch: true}) matched the first entry ever
+// stored for a path, so the ?v=<mtime> buster on the CSS link was defeated and
+// clients kept the very first CSS version forever (a hard reload bypassed
+// the worker and showed the new CSS; the next normal load showed the stale
+// one again).
+const CACHE = 'nicestack-v7.65.0';
 const PRECACHE = [
   '/assets/css/global-css.css',
   '/assets/css/icons.css',
@@ -42,12 +48,16 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Static assets: serve from cache, refresh in the background.
+  // Entries are keyed by PATHNAME (not the full URL with its ?v= query):
+  // one entry per file, refreshed on every load — the mtime cache-buster in
+  // the HTML then works as intended and a new deploy is picked up on the
+  // SECOND normal load at the latest (first load: network + re-cache).
   if (url.pathname.startsWith('/assets/')) {
     event.respondWith(
       caches.open(CACHE).then((cache) =>
-        cache.match(req, { ignoreSearch: true }).then((cached) => {
+        cache.match(url.pathname).then((cached) => {
           const network = fetch(req).then((resp) => {
-            if (resp && resp.status === 200) cache.put(req, resp.clone());
+            if (resp && resp.status === 200) cache.put(url.pathname, resp.clone());
             return resp;
           }).catch(() => cached);
           return cached || network;

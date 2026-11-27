@@ -13,7 +13,6 @@ from typing import Annotated
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -135,14 +134,51 @@ async def get_current_user(
     return user
 
 
-async def require_admin(user: Annotated[UserRecord, Depends(get_current_user)]) -> UserRecord:
+async def require_admin(
+    user: Annotated[UserRecord, Depends(get_current_user)],
+) -> UserRecord:
+    """Admin gate for READS: role only. An admin SEES every admin page
+    (users, sessions, IdPs, audit, DCIM, …); sensitive WRITES additionally
+    require require_elevated_admin — the 'sudo' step when the account has
+    2FA enabled."""
     if user.role != "admin":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin role required")
     return user
 
 
+async def require_elevated_admin(
+    user: Annotated[UserRecord, Depends(require_admin)],
+    sid: SessionId,
+    session: DbSession,
+) -> UserRecord:
+    """Sensitive admin actions ('sudo'): admin role AND a live elevation
+    on the CALLING session when the account has 2FA.
+
+    When the deployment mandates 2FA (admin_2fa_required, the default),
+    an admin account WITHOUT 2FA gets 403 "Two-factor required" here —
+    the super-power cannot exist without a second factor. With 2FA
+    enabled, a validated TOTP code unlocks sensitive endpoints for
+    elevation_ttl_minutes on that one session (per browser), then the
+    403 "Elevation required" comes back until the next code. Both detail
+    strings are stable markers the frontend recognizes.
+    """
+    if not user.totp_enabled:
+        if get_settings().admin_2fa_required:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                "Two-factor required — enable 2FA on your admin account first")
+        return user  # legacy mode (ADMIN_2FA_REQUIRED=0): no 2FA -> no gate
+    record = await session.get(SessionRecord, sid)
+    if (record is None or record.elevated_until is None
+            or as_utc(record.elevated_until) <= utcnow()):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                             "Elevation required — enter your 2FA code")
+    return user
+
+
 CurrentUser = Annotated[UserRecord, Depends(get_current_user)]
 AdminUser = Annotated[UserRecord, Depends(require_admin)]
+ElevatedAdmin = Annotated[UserRecord, Depends(require_elevated_admin)]
 DbSession = Annotated[AsyncSession, Depends(get_session)]
 
 

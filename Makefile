@@ -6,7 +6,7 @@
 PY := python3
 
 help:  ## List available targets
-	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[1m%-18s\033[0m %s\n", $$1, $$2}'
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "} {printf "  \033[1m%-18s\033[0m %s\n", $$1, $$2}'
 
 # ── Docker: everyday lifecycle ──────────────────────────────────────────────
 
@@ -17,6 +17,9 @@ rebuild:  ## Force a full rebuild + recreate of every container (picks up code c
 	docker compose --profile keycloak down
 	docker compose --profile keycloak build --no-cache
 	docker compose --profile keycloak up -d --force-recreate
+
+up-core:  ## Build and start the stack WITHOUT Keycloak (CI / local E2E)
+	docker compose up -d --build --wait --wait-timeout 300
 
 restart:  ## Restart the containers WITHOUT rebuilding (config/panic reload)
 	docker compose --profile keycloak restart
@@ -46,6 +49,28 @@ test-frontend:  ## Byte-compile + i18n gate for the frontend (no runtime needed)
 test: test-backend test-frontend  ## Run every check the CI runs (backend + frontend)
 	@echo "==> ALL TESTS PASSED"
 
+# ── Database migrations (Alembic owns the schema, backend/migrations/) ────
+# Procedure: 1) edit the SQLAlchemy model (backend/app/core/db.py),
+#           2) `make migration msg="drop site code"` → generates an EMPTY
+#              revision file in backend/migrations/versions/,
+#           3) fill its upgrade()/downgrade() (IDEMPOTENT: on fresh
+#              databases the baseline create_all already has the final
+#              shape — inspect the existing columns and only touch what
+#              exists, cf. 0003/0006; batch_alter_table for SQLite),
+#           4) restart the backend (boot runs `alembic upgrade head` via
+#              ensure_schema) or `make migrate` against the running stack.
+
+migration:  ## Generate an EMPTY Alembic revision: make migration msg="..."
+	@test -n "$(msg)" || (echo 'usage: make migration msg="drop site code"' && exit 2)
+	docker compose exec backend uv run alembic revision -m '$(msg)'
+	@echo "==> fill backend/migrations/versions/*_$(shell echo $(msg) | tr ' ' '_').py now"
+
+migrate:  ## Apply every pending revision to the RUNNING database
+	docker compose exec backend uv run alembic upgrade head
+
+migrate-history:  ## Show the revision chain (applied + pending)
+	docker compose exec backend uv run alembic history
+
 perf:  ## Time every UI endpoint against the RUNNING stack (login + p50/p95)
 	PERF_PASSWORD=$${PERF_PASSWORD:?export PERF_PASSWORD first} \
 	  $(PY) scripts/perf_probe.py
@@ -61,10 +86,58 @@ test-identity-ui:  ## Identity swap from a 2nd tab must reload the 1st tab's sta
 	PERF_UI_PASSWORD=$${PERF_UI_PASSWORD:?export PERF_UI_PASSWORD first} \
 	  uv run --with playwright -- $(PY) scripts/identity_check.py
 
-check:  ## CI gate exactly as GitHub Actions runs it
-	@echo "==> CI gate (compileall + i18n + pytest)"
+E2E_PW ?= $(shell grep -E '^SEED_ADMIN_PASSWORD=' .env 2>/dev/null | cut -d= -f2)
+test-e2e:  ## DCIM end-to-end regression against the RUNNING stack (Playwright; password: .env, override: E2E_PW=...)
+	@test -n "$(E2E_PW)" || (echo 'no SEED_ADMIN_PASSWORD in .env — run as: make test-e2e E2E_PW=<admin password>' && exit 2)
+	@for t in scripts/e2e/test_*.py; do \
+	  echo "===> $$t"; \
+	  PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
+	    uv run --with playwright -- $(PY) $$t || exit 1; \
+	done
+	@echo "==> E2E SUITE: PASSED"
+
+# Critical-path scenarios (~5 min): the ones that catch regressions in the
+# exact interactions that broke before (drag & drop, tree rowClick, blocked
+# delete). CI plays this on every push; the full suite stays on demand.
+E2E_SMOKE ?= test_rack_dot test_tree_clicks test_rack_delete_blocked
+
+test-e2e-smoke:  ## E2E critical path only (~5 min, RUNNING stack; same E2E_PW rules)
+	@test -n "$(E2E_PW)" || (echo 'no SEED_ADMIN_PASSWORD in .env — run as: make test-e2e-smoke E2E_PW=<admin password>' && exit 2)
+	@for t in $(E2E_SMOKE); do \
+	  echo "===> $$t"; \
+	  PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
+	    uv run --with playwright -- $(PY) scripts/e2e/$$t.py || exit 1; \
+	done
+	@echo "==> E2E SMOKE: PASSED"
+
+gate: check test-e2e-smoke  ## Everything CI enforces: quality gates + E2E smoke (RUNNING stack)
+	@echo "==> GATE: PASSED"
+
+gate-full: check test-e2e  ## Whole net: quality gates + full 12-scenario E2E (RUNNING stack)
+	@echo "==> GATE-FULL: PASSED"
+
+# ── Git hooks (optional, local only) ───────────────────────────────────────
+# `make install-hooks` points git at the versioned .githooks/ directory
+# (core.hooksPath): pre-push then runs `make check` (~1 min). Bypass a
+# blocked push with `git push --no-verify`.
+
+install-hooks:  ## Point git at .githooks/ (pre-push = make check; remove: git config --unset core.hooksPath)
+	git config core.hooksPath .githooks
+	@echo "==> hooks installed (pre-push: make check). Uninstall: git config --unset core.hooksPath"
+
+seed-dcim:  ## Load the example DCIM dataset (sites/rooms/racks/devices) into the RUNNING stack
+	SEED_PASSWORD=$${SEED_PASSWORD:?export SEED_PASSWORD (admin password) first} \
+	  $(PY) scripts/seed_dcim_example.py
+
+import-devicetypes:  ## Import the NetBox devicetype-library (models + images) into the RUNNING stack; ARGS="--manufacturer Dell --limit 20 --dry-run"
+	SEED_PASSWORD=$${SEED_PASSWORD:?export SEED_PASSWORD (admin password) first} \
+	  $(PY) scripts/import_devicetype_library.py $(ARGS)
+
+check:  ## CI gate exactly as Gitea Actions runs it (compileall + i18n + ruff + pytest)
+	@echo "==> CI gate (compileall + i18n + ruff + pytest)"
 	$(PY) -m compileall -q backend/app frontend/app shared/src
 	$(PY) scripts/check_i18n.py
+	uvx ruff@0.17.3 check backend
 	cd backend && uv sync --extra dev --quiet && uv run --extra dev pytest -q
 	@echo "==> CI GATE: PASSED"
 
@@ -79,27 +152,6 @@ dev-worker:  ## Run one worker locally (needs a running backend DB)
 
 dev-frontend:  ## Run the NiceGUI frontend locally against the local backend
 	cd frontend/app && BACKEND_URL=http://localhost:8000 uv run python main.py
-
-# ── Swarm deployment (production, multi-node) ──────────────────────────────
-
-swarm-init:  ## Initialize the local Docker host as a single-node Swarm
-	docker swarm init
-
-swarm-deploy:  ## Deploy the production stack (docker-stack.yaml, needs .env)
-	docker stack deploy -c docker-stack.yaml --with-registry-auth infrastructures
-
-swarm-ps:  ## Show the stack's services and replicas
-	docker stack ps infrastructures
-
-swarm-logs:  ## Tail the stack's logs (all services)
-	docker service logs -f --tail=100 infrastructures
-
-swarm-scale:  ## Scale: make swarm-scale BACKEND=5 WORKER=8 (defaults 3/4)
-	docker service scale infrastructures_backend=$${BACKEND:-3} \
-	  infrastructures_worker=$${WORKER:-4}
-
-swarm-remove:  ## Remove the production stack (data volumes are kept)
-	docker stack rm infrastructures
 
 # ── Housekeeping ────────────────────────────────────────────────────────────
 
@@ -127,7 +179,7 @@ upgrade:  ## Refresh both lockfiles to the newest compatible versions
 	cd backend && uv lock --upgrade
 	cd frontend && uv lock --upgrade
 
-.PHONY: help up rebuild restart logs ps down test-backend test-frontend test \
-        check dev-backend dev-worker dev-frontend swarm-init swarm-deploy \
-        swarm-ps swarm-logs swarm-scale swarm-remove outdated versions lock \
-        upgrade perf perf-ui test-sse-ui test-identity-ui
+.PHONY: help up up-core rebuild restart logs ps down test-backend test-frontend test \
+        check dev-backend dev-worker dev-frontend outdated versions lock \
+        upgrade perf perf-ui test-sse-ui test-identity-ui test-e2e \
+        test-e2e-smoke gate gate-full install-hooks

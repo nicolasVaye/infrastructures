@@ -1,0 +1,25 @@
+# CI OVERRIDE (Gitea Actions job, see .gitea/workflows/ci.yml).
+#
+# The act_runner job runs in its OWN container: "localhost" inside the
+# job is NOT the runner host where compose publishes its ports, and the
+# backend is localhost-only in docker-compose.yaml (a deliberate prod
+# hardening) — the job could never reach it. This override publishes
+# BOTH services on 0.0.0.0 with SHIFTED host ports:
+#   - 0.0.0.0: reachable from the job container via the bridge gateway
+#     (the host side of the job's docker network);
+#   - shifted ports (18080/18000): the runner host often also runs a dev
+#     stack bound to the standard 8080/8000 — the CI stack must not
+#     fight it for the ports.
+#
+# Usage (compose natively merges the COMPOSE_FILE variable):
+#   COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml make up-core
+#
+# Requires compose >= 2.24 (the !override tag REPLACES the port list;
+# without it compose would MERGE, publishing 8080 AND 18080).
+services:
+  backend:
+    ports: !override
+      - "18000:8000"
+  frontend:
+    ports: !override
+      - "18080:8080"

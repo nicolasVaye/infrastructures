@@ -10,6 +10,7 @@ dependencies = [
     # installed (the old zauberzeug image did this with an ad-hoc pip upgrade).
     "python-engineio>=4.10",
     "python-socketio>=5.11",
+    "qrcode>=8",
     "sqlalchemy>=2.0",
 ]
 

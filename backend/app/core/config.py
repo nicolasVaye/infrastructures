@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     access_token_ttl_seconds: int = 30 * 60        # 30 min
     refresh_token_ttl_seconds: int = 12 * 60 * 60  # 12 h
     heartbeat_ttl_seconds: int = 180               # a session is "connected" for 3 min after its last heartbeat
+    # Admin elevation (2FA): how long a validated TOTP code unlocks the
+    # admin-only endpoints, per session. The UI shows a countdown gauge.
+    elevation_ttl_minutes: int = 30
+    # Mandatory 2FA for admin accounts: when True (the default), the
+    # sensitive admin writes answer 403 "Two-factor required" until the
+    # admin account has TOTP enabled. Set ADMIN_2FA_REQUIRED=0 only for
+    # throwaway dev sandboxes.
+    admin_2fa_required: bool = True
+    # Password vault: base64 32-byte master key. When unset, the key is
+    # derived from jwt_secret (PBKDF2) — either way it NEVER lives in the
+    # database, so a full DB dump cannot decrypt vault entries.
+    vault_master_key: str = ""
 
     # Seed admin (first run only, must change password on first login)
     seed_admin_username: str = "admin"
@@ -47,6 +59,11 @@ class Settings(BaseSettings):
     # Workers
     worker_poll_interval: float = 1.0
     worker_batch_size: int = 5
+
+    # Request timing logs ("perf | REST GET /x -> 200 in 9.4 ms"): one INFO
+    # line per request, >300 ms at WARNING. Cost is negligible (a log line),
+    # but PERF_LOG=0 removes the middleware entirely for quiet logs.
+    perf_log: bool = True
 
 
 @lru_cache

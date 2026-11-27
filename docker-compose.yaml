@@ -36,10 +36,17 @@ services:
       # PRODUCTION: set a strong JWT_SECRET (>= 32 chars) in .env — the
       # backend REFUSES to boot with the default value unless INSECURE_DEV=1.
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      # Dedicated key for the password vault (base64, 32 bytes). Unset ->
+      # derived from JWT_SECRET; setting it decouples the vault from JWT
+      # rotations (rotation procedure: scripts/rotate_vault_key.py).
+      VAULT_MASTER_KEY: ${VAULT_MASTER_KEY:-}
       # PRODUCTION: change the seed admin password — the backend refuses the
       # default 'admin' unless INSECURE_DEV=1 (it must still be changed at
       # first login, but the shipped value must not be the live one).
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-admin}
+      # Admin elevation (2FA) TTL in minutes (default 30) — set in .env.
+      ELEVATION_TTL_MINUTES: ${ELEVATION_TTL_MINUTES:-30}
+      ADMIN_2FA_REQUIRED: ${ADMIN_2FA_REQUIRED:-1}
       CORS_ORIGINS: '["http://localhost:8080"]'
       # Public URL of the frontend as seen from the browser; the OIDC
       # redirect_uri is {base}/auth/oidc/callback
@@ -102,6 +109,9 @@ services:
     environment:
       BACKEND_URL: http://backend:8000
       STORAGE_SECRET: ${STORAGE_SECRET:-please-change-me}
+      # Debug overlay (temporary): '1' renders the header centre strip with
+      # what each page watches (timers, SSE counters, stream state).
+      UI_DEBUG: ${UI_DEBUG:-0}
       # Shared storage backend for multi-replica deployments (see README):
       # NiceGUI keeps its session storage in per-process FILES by default —
       # with more than one frontend replica every browser session must land

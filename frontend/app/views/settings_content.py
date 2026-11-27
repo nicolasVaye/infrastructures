@@ -162,7 +162,10 @@ def _timezone_section() -> None:
         try:
             with get_session() as session:
                 session.put('/app/timezone', json={'timezone': value})
-        except Exception:  # noqa: BLE001  backend unreachable / auth expired
+        except Exception as exc:  # noqa: BLE001  backend unreachable / auth expired
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             notify(t('appsettings.timezone_bad'), type='negative')
             return
         state['value'] = value
@@ -371,7 +374,10 @@ def _logo_section() -> None:
             with get_session() as session:
                 out = session.put('/app/logo', json=payload)
             state['version'] = (out or {}).get('version', state['version'] + 1)
-        except Exception:  # noqa: BLE001 — backend unreachable / auth expired
+        except Exception as exc:  # noqa: BLE001 — backend unreachable / auth expired
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             notify(t('appsettings.logo_save_failed'), type='negative')
             return
         # The logo/favicon/icon routes cache the backend payload for up to a
@@ -387,7 +393,10 @@ def _logo_section() -> None:
         try:
             with get_session() as session:
                 session.delete('/app/logo')
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             notify(t('appsettings.logo_save_failed'), type='negative')
             return
         from core.backend_assets import invalidate

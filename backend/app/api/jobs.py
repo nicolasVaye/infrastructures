@@ -10,7 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, status
 
 from app.core.db import JobRecord, ScheduleRecord, utcnow
-from app.core.security import AdminUser, CurrentUser, DbSession
+from app.core.security import AdminUser, CurrentUser, DbSession, ElevatedAdmin
 from app.events import notify_event
 from app.services import record
 from shared.enums import AuditAction, JobStatus
@@ -35,6 +35,11 @@ async def submit_job(body: JobCreate, user: CurrentUser, session: DbSession) -> 
     await record(session, AuditAction.JOB_SUBMITTED, user_id=user.id,
                  username=user.username, target=body.job_type, details=f"job #{job.id}")
     await notify_event(session, "job_updated", job_id=job.id, status=job.status)
+    # Commit BEFORE the response leaves: the dependency teardown commits too
+    # late (after the 202 is sent) — read-after-write on the job row, and a
+    # silent loss if the teardown commit fails. pg_notify above is delivered
+    # by THIS commit (notify_event runs inside the transaction).
+    await session.commit()
     return JobOut.model_validate(job)
 
 
@@ -78,6 +83,7 @@ async def cancel_job(job_id: int, user: CurrentUser, session: DbSession) -> JobO
     await record(session, AuditAction.JOB_CANCELLED, user_id=user.id,
                  username=user.username, details=f"job #{job.id}")
     await notify_event(session, "job_updated", job_id=job.id, status=job.status)
+    await session.commit()  # persist before the response (see submit_job)
     return JobOut.model_validate(job)
 
 
@@ -91,7 +97,7 @@ async def list_schedules(admin: AdminUser, session: DbSession) -> list[ScheduleO
 
 
 @router.post("/schedules", response_model=ScheduleOut, status_code=201)
-async def create_schedule(body: ScheduleCreate, admin: AdminUser, session: DbSession) -> ScheduleOut:
+async def create_schedule(body: ScheduleCreate, admin: ElevatedAdmin, session: DbSession) -> ScheduleOut:
     try:
         from apscheduler.triggers.cron import CronTrigger
         CronTrigger.from_crontab(body.cron)
@@ -103,12 +109,13 @@ async def create_schedule(body: ScheduleCreate, admin: AdminUser, session: DbSes
     session.add(schedule)
     await session.flush()
     await notify_event(session, "schedule_updated", schedule_id=schedule.id)
+    await session.commit()  # persist before the 201 (teardown commits too late)
     return ScheduleOut.model_validate(schedule)
 
 
 @router.patch("/schedules/{schedule_id}", response_model=ScheduleOut)
 async def update_schedule(schedule_id: int, body: ScheduleUpdate,
-                          admin: AdminUser, session: DbSession) -> ScheduleOut:
+                          admin: ElevatedAdmin, session: DbSession) -> ScheduleOut:
     """Update a schedule's cron expression, params or enabled flag."""
     schedule = await session.get(ScheduleRecord, schedule_id)
     if schedule is None:
@@ -126,13 +133,15 @@ async def update_schedule(schedule_id: int, body: ScheduleUpdate,
         schedule.enabled = body.enabled
     await session.flush()
     await notify_event(session, "schedule_updated", schedule_id=schedule.id)
+    await session.commit()  # persist before the response
     return ScheduleOut.model_validate(schedule)
 
 
 @router.delete("/schedules/{schedule_id}", status_code=204)
-async def delete_schedule(schedule_id: int, admin: AdminUser, session: DbSession) -> None:
+async def delete_schedule(schedule_id: int, admin: ElevatedAdmin, session: DbSession) -> None:
     schedule = await session.get(ScheduleRecord, schedule_id)
     if schedule is None:
         raise HTTPException(404, "Schedule not found")
     await session.delete(schedule)
     await notify_event(session, "schedule_updated", schedule_id=schedule_id)
+    await session.commit()  # persist before the 204

@@ -194,6 +194,21 @@ Ce que la plateforme implémente aujourd'hui :
   (`login_failed`) : partagé entre toutes les répliques du backend et persistant aux redémarrages.
   Le port API n'est publié que sur `127.0.0.1` — le navigateur ne doit jamais joindre le backend
   en direct, le frontend proxifie tout.
+- **2FA admin (TOTP) à élévation temporisée** : les comptes admin peuvent activer une
+  double authentification TOTP (n'importe quelle app d'authentification, secret affiché
+  une seule fois sur /account). Une fois activée, chaque navigateur doit présenter un
+  code pour **débloquer les actions admin** : le « super-pouvoir » dure 30 min
+  (`ELEVATION_TTL_MINUTES`), se voit en une jauge fine en haut de chaque page, et meurt
+  avec la session (logout, kick, désactivation de la 2FA). Toutes les tentatives sont
+  auditées.
+- **Coffre de mots de passe chiffré au repos** : chaque entrée (nom, identifiant,
+  description, mot de passe) est stockée sous forme de token Fernet (AES-CBC + HMAC,
+  IV frais à chaque sauvegarde) ; la clé maîtresse vient de l'environnement
+  (`VAULT_MASTER_KEY`) ou est dérivée du secret JWT — elle ne vit JAMAIS dans la
+  base, un dump complet est indéchiffrable. Les entrées sont strictement
+  personnelles (404 sans fuite d'existence), seule la révélation explicite
+  retourne le secret — et chaque révélation est auditée. Génération locale de
+  mots de passe robustes (20 caractères, 4 classes) à la création.
 - **JWT** : access 30 min / refresh 12 h. **Rotation des refresh tokens** avec détection de
   réutilisation : chaque refresh n'invalide plus seulement l'ancien token — un rejein d'un token
   déjà consommé révoque immédiatement toute la session (audit `refresh_reused`, kick SSE).
@@ -263,7 +278,7 @@ sur la même réplique. (Le backend, lui, est stateless : JWT + sessions en base
 
 ## Tests
 
-Le même gate que la CI (GitHub Actions, `.github/workflows/ci.yml`), jouable en local :
+Le même gate que la CI (Gitea Actions, `.gitea/workflows/ci.yml`), jouable en local :
 
 ```bash
 make test           # tout : backend (pytest) + frontend (compile + i18n)
@@ -271,6 +286,36 @@ make test-backend   # backend seulement (SQLite in-process, pas de Docker requis
 make test-frontend  # compileall + check i18n (en/de/fr complets, zéro doublon)
 make check          # le gate CI exact (compileall + i18n + pytest)
 ```
+
+La **régression E2E navigateur** (Playwright, `scripts/e2e/`) se joue contre la stack
+docker **démarrée** — elle vérifie ce que les tests unitaires ne voient pas : réplications
+SSE dans le DOM, undo Ctrl+Z, dialogues, plan de salle, carte, protections de
+suppression, le parcours 2FA complet et le coffre de mots de passe :
+
+```bash
+make test-e2e       # toute la suite (mot de passe admin : .env SEED_ADMIN_PASSWORD)
+                  # un seul scénario : PW=... uv run --with playwright -- python scripts/e2e/test_rack_dot.py
+make test-e2e-smoke # les 3 scénarios critiques seulement (~5 min) — ce que la CI joue à chaque push
+make gate           # gate CI complet : check + E2E smoke (stack démarrée)
+make gate-full      # check + les 12 scénarios (~30 min)
+```
+
+Chaque scénario crée ses propres données (`zz-*`) via l'API et les nettoie : la suite
+est rejouable sur une base vivante. Prérequis : 2FA désactivée sur le compte admin
+(`test_2fa.py` l'active et la désactive lui-même).
+
+### CI (Gitea Actions)
+
+Le workflow `.gitea/workflows/ci.yml` joue deux jobs à chaque push/PR :
+`quality` (compileall + i18n + ruff + pytest, sans Docker) et `e2e`
+(stack compose sans Keycloak + Playwright chromium + suite **smoke**).
+La suite **complète** se déclenche à la demande : onglet Actions du dépôt
+Gitea → *Run workflow* → input `full=true` (nécessite un act_runner avec
+Docker/compose et un réseau partagé avec la stack qu'il démarre —
+prérequis détaillés en tête du workflow).
+
+Optionnel : `make install-hooks` installe un hook git `pre-push` qui joue
+`make check` avant chaque push (contournable par `git push --no-verify`).
 
 Couverture des tests backend (`backend/tests/`) : flux login/jobs/sessions, IdP OIDC,
 worker, **fail-fast secrets**, **rotation refresh + détection de rejeu**, **rate-limit

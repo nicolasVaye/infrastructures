@@ -64,8 +64,33 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
 
+    # Request timing (instrumentation for TO_DO.perfs): one INFO line per
+    # request with its duration; anything above 300 ms is logged at WARNING
+    # so `docker compose logs backend | grep perf` immediately shows the
+    # endpoints worth optimizing. Excludes /events (SSE: a long-lived
+    # stream, timing it is meaningless) and heartbeats. PERF_LOG=0 skips
+    # the middleware entirely.
+    if settings.perf_log:
+        import logging as _logging
+        import time as _time
+
+        async def _timing_middleware(request, call_next):
+            if request.url.path in ("/events", "/health") \
+                    or request.url.path.startswith("/auth/heartbeat"):
+                return await call_next(request)
+            t0 = _time.perf_counter()
+            response = await call_next(request)
+            ms = (_time.perf_counter() - t0) * 1000
+            log = _logging.getLogger("perf")
+            (log.warning if ms > 300 else log.info)(
+                "REST %s %s -> %s in %.1f ms", request.method,
+                request.url.path, response.status_code, ms)
+            return response
+
+        app.middleware("http")(_timing_middleware)
+
     from app.api import audit, auth, idps, jobs, sessions, settings, users
-    from app.api import activity
+    from app.api import activity, dcim, passwords
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(sessions.router)
@@ -74,10 +99,11 @@ def create_app() -> FastAPI:
     app.include_router(idps.router)
     app.include_router(settings.router)
     app.include_router(activity.router)
+    app.include_router(dcim.router)
+    app.include_router(passwords.router)
 
     # Real-time change events (SSE) — see app/events.py
     from app import events
-    from fastapi import Depends
     app.get("/events", tags=["events"])(events.events)
 
     @app.get("/health", tags=["meta"])

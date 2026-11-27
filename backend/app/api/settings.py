@@ -17,8 +17,8 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 
 from app.core.db import SettingRecord
-from app.core.security import AdminUser, CurrentUser, DbSession
-from app.events import notify_event
+from app.core.security import CurrentUser, DbSession, ElevatedAdmin
+from app.events import commit_with_events, notify_event
 
 router = APIRouter(tags=["settings"])
 
@@ -194,7 +194,7 @@ async def get_logo_icon(name: str, session: DbSession) -> Response:
 
 
 @router.put("/app/logo", response_model=LogoOut, status_code=201)
-async def set_logo(body: LogoIn, admin: AdminUser, session: DbSession) -> LogoOut:
+async def set_logo(body: LogoIn, admin: ElevatedAdmin, session: DbSession) -> LogoOut:
     """Upload the application logo (SVG/PNG/JPG) and regenerate every icon.
 
     Raster uploads regenerate the whole icon set server-side (ICO favicon,
@@ -234,7 +234,7 @@ async def set_logo(body: LogoIn, admin: AdminUser, session: DbSession) -> LogoOu
 
 
 @router.delete("/app/logo", status_code=204)
-async def reset_logo(admin: AdminUser, session: DbSession) -> None:
+async def reset_logo(admin: ElevatedAdmin, session: DbSession) -> None:
     """Remove the custom logo; the frontend falls back to the bundled asset."""
     await session.execute(delete(SettingRecord).where(
         SettingRecord.key.in_(
@@ -244,8 +244,10 @@ async def reset_logo(admin: AdminUser, session: DbSession) -> None:
     # favicon, not keep showing them until the next full page load.
     version = int(await _get_setting(session, _K_VERSION) or 0) + 1
     await _set_setting(session, _K_VERSION, str(version))
-    await notify_event(session, "app_settings_changed",
-                       setting="logo", version=version)
+    await commit_with_events(
+        session,
+        ("app_settings_changed", {"setting": "logo", "version": version}),
+    )
 
 
 @router.get("/app/timezone")
@@ -262,7 +264,7 @@ async def get_timezone(user: CurrentUser, session: DbSession) -> dict:
 
 
 @router.put("/app/timezone", status_code=201)
-async def set_timezone(body: TimezoneIn, admin: AdminUser, session: DbSession) -> dict:
+async def set_timezone(body: TimezoneIn, admin: ElevatedAdmin, session: DbSession) -> dict:
     """Set the application display timezone (admin only, IANA names)."""
     tz = (body.timezone or "UTC").strip()
     if not _valid_timezone(tz):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query
 
-from app.core.security import AdminUser, DbSession
+from app.core.security import AdminUser, DbSession, ElevatedAdmin
 from app.services import audit_clear, audit_list
 from shared.models import AuditOut
 
@@ -50,5 +50,6 @@ async def count_audit(
 
 
 @router.delete("", status_code=204)
-async def clear_audit(admin: AdminUser, session: DbSession) -> None:
+async def clear_audit(admin: ElevatedAdmin, session: DbSession) -> None:
     await audit_clear(session)
+    await session.commit()  # persist the wipe before the 204 (teardown commits too late)

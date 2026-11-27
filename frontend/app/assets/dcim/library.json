@@ -1,0 +1,279 @@
+[
+ {
+  "id": "rittal-xr-42u",
+  "kind": "rack",
+  "brand": "rittal",
+  "model": "XR 42U",
+  "match": [
+   "rittal xr",
+   "rittal"
+  ],
+  "files": {
+   "front": "rittal-xr-42u_front.svg",
+   "rear": "rittal-xr-42u_rear.svg"
+  }
+ },
+ {
+  "id": "apc-ar-series-42u",
+  "kind": "rack",
+  "brand": "apc",
+  "model": "NetShelter AR 42U",
+  "match": [
+   "apc",
+   "netshelter ar"
+  ],
+  "files": {
+   "front": "apc-ar-series-42u_front.svg",
+   "rear": "apc-ar-series-42u_rear.svg"
+  }
+ },
+ {
+  "id": "hpe-g2-42u",
+  "kind": "rack",
+  "brand": "hpe",
+  "model": "G2 42U",
+  "match": [
+   "hpe g2",
+   "hpe rack"
+  ],
+  "files": {
+   "front": "hpe-g2-42u_front.svg",
+   "rear": "hpe-g2-42u_rear.svg"
+  }
+ },
+ {
+  "id": "dell-netshelter-42u",
+  "kind": "rack",
+  "brand": "dell",
+  "model": "NetShelter 42U",
+  "match": [
+   "dell netshelter",
+   "dell rack"
+  ],
+  "files": {
+   "front": "dell-netshelter-42u_front.svg",
+   "rear": "dell-netshelter-42u_rear.svg"
+  }
+ },
+ {
+  "id": "generic-42u",
+  "kind": "rack",
+  "brand": "",
+  "model": "Generic 42U",
+  "match": [
+   "42u",
+   "rack"
+  ],
+  "files": {
+   "front": "generic-42u_front.svg",
+   "rear": "generic-42u_rear.svg"
+  }
+ },
+ {
+  "id": "generic-48u",
+  "kind": "rack",
+  "brand": "",
+  "model": "Generic 48U",
+  "match": [
+   "48u"
+  ],
+  "files": {
+   "front": "generic-48u_front.svg",
+   "rear": "generic-48u_rear.svg"
+  }
+ },
+ {
+  "id": "dell-poweredge-r760",
+  "kind": "device",
+  "brand": "dell",
+  "model": "PowerEdge R760",
+  "match": [
+   "poweredge r760",
+   "poweredge r750",
+   "poweredge r740"
+  ],
+  "files": {
+   "front": "dell-poweredge-r760_front.svg",
+   "rear": "dell-poweredge-r760_rear.svg"
+  }
+ },
+ {
+  "id": "dell-poweredge-r650",
+  "kind": "device",
+  "brand": "dell",
+  "model": "PowerEdge R650",
+  "match": [
+   "poweredge r650",
+   "poweredge r640",
+   "poweredge r630"
+  ],
+  "files": {
+   "front": "dell-poweredge-r650_front.svg",
+   "rear": "dell-poweredge-r650_rear.svg"
+  }
+ },
+ {
+  "id": "hpe-proliant-dl380",
+  "kind": "device",
+  "brand": "hpe",
+  "model": "ProLiant DL380",
+  "match": [
+   "dl380",
+   "dl360"
+  ],
+  "files": {
+   "front": "hpe-proliant-dl380_front.svg",
+   "rear": "hpe-proliant-dl380_rear.svg"
+  }
+ },
+ {
+  "id": "lenovo-thinksystem-sr650",
+  "kind": "device",
+  "brand": "lenovo",
+  "model": "ThinkSystem SR650",
+  "match": [
+   "thinksystem sr",
+   "thinksystem"
+  ],
+  "files": {
+   "front": "lenovo-thinksystem-sr650_front.svg",
+   "rear": "lenovo-thinksystem-sr650_rear.svg"
+  }
+ },
+ {
+  "id": "supermicro-generic",
+  "kind": "device",
+  "brand": "supermicro",
+  "model": "Supermicro 1U/2U",
+  "match": [
+   "supermicro"
+  ],
+  "files": {
+   "front": "supermicro-generic_front.svg",
+   "rear": "supermicro-generic_rear.svg"
+  }
+ },
+ {
+  "id": "cisco-catalyst-9300",
+  "kind": "device",
+  "brand": "cisco",
+  "model": "Catalyst 9300",
+  "match": [
+   "catalyst 9",
+   "catalyst"
+  ],
+  "files": {
+   "front": "cisco-catalyst-9300_front.svg",
+   "rear": "cisco-catalyst-9300_rear.svg"
+  }
+ },
+ {
+  "id": "cisco-nexus-93180",
+  "kind": "device",
+  "brand": "cisco",
+  "model": "Nexus 93180YC",
+  "match": [
+   "nexus 9",
+   "nexus"
+  ],
+  "files": {
+   "front": "cisco-nexus-93180_front.svg",
+   "rear": "cisco-nexus-93180_rear.svg"
+  }
+ },
+ {
+  "id": "arista-7050x",
+  "kind": "device",
+  "brand": "arista",
+  "model": "7050X",
+  "match": [
+   "arista"
+  ],
+  "files": {
+   "front": "arista-7050x_front.svg",
+   "rear": "arista-7050x_rear.svg"
+  }
+ },
+ {
+  "id": "netapp-fas",
+  "kind": "device",
+  "brand": "netapp",
+  "model": "FAS / AFF",
+  "match": [
+   "netapp",
+   "fas",
+   "aff"
+  ],
+  "files": {
+   "front": "netapp-fas_front.svg",
+   "rear": "netapp-fas_rear.svg"
+  }
+ },
+ {
+  "id": "dell-powerstore",
+  "kind": "device",
+  "brand": "dell",
+  "model": "PowerStore",
+  "match": [
+   "powerstore"
+  ],
+  "files": {
+   "front": "dell-powerstore_front.svg",
+   "rear": "dell-powerstore_rear.svg"
+  }
+ },
+ {
+  "id": "generic-server",
+  "kind": "device",
+  "brand": "",
+  "model": "Generic server",
+  "match": [
+   "server"
+  ],
+  "files": {
+   "front": "generic-server_front.svg",
+   "rear": "generic-server_rear.svg"
+  }
+ },
+ {
+  "id": "generic-switch",
+  "kind": "device",
+  "brand": "",
+  "model": "Generic switch",
+  "match": [
+   "switch"
+  ],
+  "files": {
+   "front": "generic-switch_front.svg",
+   "rear": "generic-switch_rear.svg"
+  }
+ },
+ {
+  "id": "generic-storage",
+  "kind": "device",
+  "brand": "",
+  "model": "Generic storage",
+  "match": [
+   "storage"
+  ],
+  "files": {
+   "front": "generic-storage_front.svg",
+   "rear": "generic-storage_rear.svg"
+  }
+ },
+ {
+  "id": "generic-patchpanel",
+  "kind": "device",
+  "brand": "",
+  "model": "Patch panel",
+  "match": [
+   "patchpanel",
+   "patch panel",
+   "patch"
+  ],
+  "files": {
+   "front": "generic-patchpanel_front.svg",
+   "rear": "generic-patchpanel_rear.svg"
+  }
+ }
+]

@@ -45,6 +45,10 @@ async def record_activity(body: dict, user: CurrentUser, sid: SessionId,
     # and keeps the table small without a dedicated worker job.
     await session.execute(delete(ActivityRecord).where(
         ActivityRecord.created_at < utcnow() - _RETENTION))
+    # Commit BEFORE the response: this is the heartbeat — without it the
+    # write lands in the teardown commit, after the 200 (read-after-write,
+    # silent loss on teardown failure → session seen as inactive).
+    await session.commit()
     return {"status": "ok"}
 
 

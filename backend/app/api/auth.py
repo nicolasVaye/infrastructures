@@ -16,16 +16,18 @@ from sqlalchemy import func, or_, select
 from app.core.config import get_settings
 from app.core.db import (AuditLogRecord, IdentityProviderRecord, RoleRecord,
                          SessionRecord, UserRecord, as_utc, utcnow)
+from app.core import totp
 from app.core.security import (_bearer, CurrentUser, DbSession,
-                               burn_password_time, client_ip,
+                               SessionId, burn_password_time, client_ip,
                                create_token_pair, decode_token,
                                token_hash, verify_password)
-from app.events import notify_event
+from app.events import commit_with_events, notify_event
 from app.services import (create_session_record, record, revoke_session)
 from shared.enums import AuditAction, AuthProvider, UserRole
-from shared.models import (Heartbeat, LoginRequest, OIDCAuthorizeOut,
-                           OIDCCallbackIn, PublicProviderOut, TokenPair,
-                           UserOut)
+from shared.models import (ElevationStatus, Heartbeat, LoginRequest,
+                           OIDCAuthorizeOut, OIDCCallbackIn,
+                           PublicProviderOut, TokenPair, TwoFACode,
+                           TwoFASetupOut, UserOut)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -69,6 +71,7 @@ def _user_out(user: UserRecord) -> UserOut:
         email=user.email, display_name=user.display_name,
         has_avatar=bool(user.avatar),
         avatar_version=user.avatar_version or 0,
+        totp_enabled=user.totp_enabled,
         language=user.language,
         theme=user.theme or "light", created_at=user.created_at,
     )
@@ -349,6 +352,10 @@ async def heartbeat(
     if record_ is not None and record_.revoked_at is None:
         record_.last_activity = utcnow()
         record_.client = body.client[:32]
+    # Persist the heartbeat BEFORE the response: without this the write
+    # lands in the teardown commit (after the 200) and the session can be
+    # seen as inactive in between (test_commit_policy enforces this).
+    await session.commit()
     return {
         "status": "ok",
         "session_id": payload["sid"],
@@ -368,8 +375,138 @@ async def logout(
     """Revoke the session bound to the presented access token."""
     payload = decode_token(credentials.credentials)
     revoked = await revoke_session(session, payload["sid"])
-    await notify_event(session, "session_revoked", session_id=payload["sid"])
-    await notify_event(session, "sessions_changed")
     await record(session, AuditAction.LOGOUT, user_id=user.id,
                  username=user.username, ip=client_ip(request))
+    # Revocation must be persisted BEFORE the 200 leaves — and the SSE
+    # events ride the same commit (pg_notify is delivered at commit time).
+    await commit_with_events(
+        session,
+        ("session_revoked", {"session_id": payload["sid"]}),
+        ("sessions_changed", {}),
+    )
     return {"status": "logged out", "session_revoked": revoked}
+
+
+# -- Two-factor (TOTP) & time-limited admin elevation ------------------------
+#
+# Design (see AGENTS.md): 2FA is for ADMIN accounts. Enabling it does NOT
+# change the login (the password still gates access_token issuance); it
+# gates the ADMIN ENDPOINTS: once enabled, every admin dependency
+# additionally requires a live elevation on the CALLING SESSION. A valid
+# TOTP code elevates that one browser for elevation_ttl_minutes (the UI
+# shows a countdown gauge); logout/revoke/kill ends it immediately.
+
+
+def _elevation(user, record) -> ElevationStatus:
+    """Snapshot of the elevation state for the calling session."""
+    ttl = get_settings().elevation_ttl_minutes
+    elevated = (record is not None and record.elevated_until is not None
+                and as_utc(record.elevated_until) > utcnow())
+    return ElevationStatus(enabled=user.totp_enabled, elevated=elevated,
+                            elevated_until=(record.elevated_until if elevated
+                                            else None),
+                            ttl_minutes=ttl,
+                            required=get_settings().admin_2fa_required)
+
+
+@router.post("/2fa/setup", response_model=TwoFASetupOut)
+async def twofa_setup(user: CurrentUser, session: DbSession) -> TwoFASetupOut:
+    """Start TOTP enrollment: generate a secret, keep it PENDING on the
+    account (inert until /2fa/enable confirms a live code) and return the
+    secret + otpauth URI. Shown ONCE — never re-displayed afterwards."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Two-factor is available to administrators only")
+    if user.totp_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Two-factor is already enabled — disable it first")
+    secret = totp.generate_secret()
+    user.totp_secret = secret
+    await session.commit()
+    return TwoFASetupOut(secret=secret,
+                         uri=totp.provisioning_uri(secret, user.username))
+
+
+@router.post("/2fa/enable", response_model=ElevationStatus)
+async def twofa_enable(body: TwoFACode, user: CurrentUser, sid: SessionId,
+                       session: DbSession) -> ElevationStatus:
+    """Confirm enrollment with one live code from the authenticator.
+    Enabling through a valid code proves possession, so the CALLING
+    session is elevated right away (no immediate second prompt)."""
+    if not user.totp_secret or user.totp_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "No pending two-factor setup")
+    if not totp.verify(user.totp_secret, body.code):
+        await record(session, AuditAction.TWOFA_FAILED, user_id=user.id,
+                     username=user.username)
+        await session.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid code")
+    user.totp_enabled = True
+    rec = await session.get(SessionRecord, sid)
+    rec.elevated_until = utcnow() + timedelta(
+        minutes=get_settings().elevation_ttl_minutes)
+    await record_audit(session, AuditAction.TWOFA_ENABLED, user)
+    await session.commit()
+    return _elevation(user, rec)
+
+
+async def record_audit(session, action: AuditAction, user) -> None:
+    """Audit helper: the 2FA actions below share the same shape."""
+    await record(session, action, user_id=user.id, username=user.username)
+
+
+@router.post("/2fa/disable", response_model=ElevationStatus)
+async def twofa_disable(body: TwoFACode, user: CurrentUser,
+                        session: DbSession) -> ElevationStatus:
+    """Disable 2FA (one valid code required — not just the password) and
+    drop the super-power from EVERY session of the account."""
+    if not user.totp_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Two-factor is not enabled")
+    if not user.totp_secret or not totp.verify(user.totp_secret, body.code):
+        await record(session, AuditAction.TWOFA_FAILED, user_id=user.id,
+                     username=user.username)
+        await session.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid code")
+    user.totp_enabled = False
+    user.totp_secret = None
+    for rec in (await session.scalars(
+            select(SessionRecord).where(
+                SessionRecord.user_id == user.id,
+                SessionRecord.revoked_at.is_(None)))).all():
+        rec.elevated_until = None
+    await record_audit(session, AuditAction.TWOFA_DISABLED, user)
+    await session.commit()
+    return _elevation(user, None)
+
+
+@router.post("/elevate", response_model=ElevationStatus)
+async def elevate(body: TwoFACode, user: CurrentUser, sid: SessionId,
+                  session: DbSession) -> ElevationStatus:
+    """Re-arm the admin super-power of the CALLING session with one valid
+    TOTP code. Failure is audited (brute-force forensics)."""
+    if user.role != "admin":
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Two-factor is available to administrators only")
+    if not user.totp_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Two-factor is not enabled")
+    if not user.totp_secret or not totp.verify(user.totp_secret, body.code):
+        await record(session, AuditAction.ELEVATION_FAILED, user_id=user.id,
+                     username=user.username)
+        await session.commit()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid code")
+    rec = await session.get(SessionRecord, sid)
+    rec.elevated_until = utcnow() + timedelta(
+        minutes=get_settings().elevation_ttl_minutes)
+    await record_audit(session, AuditAction.ELEVATED, user)
+    await session.commit()
+    return _elevation(user, rec)
+
+
+@router.get("/elevation", response_model=ElevationStatus)
+async def elevation_state(user: CurrentUser, sid: SessionId,
+                          session: DbSession) -> ElevationStatus:
+    """Poll target for the UI gauge: enabled / elevated / remaining time."""
+    record = await session.get(SessionRecord, sid)
+    return _elevation(user, record)

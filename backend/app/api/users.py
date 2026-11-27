@@ -10,9 +10,10 @@ from sqlalchemy import delete, func, select
 
 from app.core.db import RoleRecord, SessionRecord, UserRecord, utcnow
 from app.core.security import (AdminUser, CurrentUser, DbSession,
-                               generate_initial_password, hash_password)
+                               ElevatedAdmin, generate_initial_password,
+                               hash_password)
 from app.events import notify_event
-from app.services import record, revoke_session
+from app.services import record
 from shared.enums import AuditAction
 from shared.models import (PasswordChange, ProfileUpdate, RoleOut, UserCreate,
                            UserCreatedOut, UserOut, UserUpdate)
@@ -142,7 +143,7 @@ async def get_user(user_id: int, admin: AdminUser, session: DbSession) -> UserOu
 
 
 @router.post("/users", response_model=UserCreatedOut, status_code=201)
-async def create_user(body: UserCreate, admin: AdminUser, session: DbSession) -> UserCreatedOut:
+async def create_user(body: UserCreate, admin: ElevatedAdmin, session: DbSession) -> UserCreatedOut:
     username = body.username.strip()
     if not username:
         raise HTTPException(400, "Username is required.")
@@ -184,7 +185,7 @@ async def create_user(body: UserCreate, admin: AdminUser, session: DbSession) ->
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)
-async def update_user(user_id: int, body: UserUpdate, admin: AdminUser, session: DbSession) -> UserOut:
+async def update_user(user_id: int, body: UserUpdate, admin: ElevatedAdmin, session: DbSession) -> UserOut:
     user = await session.get(UserRecord, user_id)
     if user is None:
         raise HTTPException(404, "User not found.")
@@ -228,11 +229,15 @@ async def update_user(user_id: int, body: UserUpdate, admin: AdminUser, session:
                       has_avatar=bool(user.avatar),
                       avatar_version=user.avatar_version or 0,
                       display_name=user.display_name)
+    # Commit BEFORE the response: the dependency teardown commits too late
+    # (read-after-write on the user row; silent loss if that commit fails).
+    # pg_notify above is delivered by THIS commit.
+    await session.commit()
     return _out(user)
 
 
 @router.delete("/users/{user_id}", status_code=204)
-async def delete_user(user_id: int, admin: AdminUser, session: DbSession) -> None:
+async def delete_user(user_id: int, admin: ElevatedAdmin, session: DbSession) -> None:
     user = await session.get(UserRecord, user_id)
     if user is None:
         raise HTTPException(404, "User not found.")
@@ -250,10 +255,11 @@ async def delete_user(user_id: int, admin: AdminUser, session: DbSession) -> Non
     await session.delete(user)
     await record(session, AuditAction.USER_DELETED, user_id=admin.id,
                  username=admin.username, target=user.username)
+    await session.commit()  # persist before the 204 (teardown commits too late)
 
 
 @router.post("/users/{user_id}/reset-password")
-async def reset_password(user_id: int, admin: AdminUser, session: DbSession) -> dict:
+async def reset_password(user_id: int, admin: ElevatedAdmin, session: DbSession) -> dict:
     """Reset a user's password to a RANDOM value (change forced on next login).
 
     The generated password is returned exactly once, for the admin to relay —
@@ -319,7 +325,28 @@ async def update_profile(body: ProfileUpdate, user: CurrentUser, session: DbSess
                       has_avatar=bool(user.avatar),
                       avatar_version=user.avatar_version or 0,
                       display_name=user.display_name)
+    await session.commit()  # persist before the response; pg_notify delivered by this commit
     return _out(user)
+
+
+@router.get("/me/ui-prefs")
+async def get_ui_prefs(user: CurrentUser) -> dict:
+    """Per-user UI preferences (JSON blob): sidebar width, dcim splitter
+    widths, plan height, carte/plan toggle choice... Empty dict when
+    never saved."""
+    return {"prefs": dict(user.ui_prefs or {})}
+
+
+@router.put("/me/ui-prefs")
+async def put_ui_prefs(body: dict, user: CurrentUser, session: DbSession) -> dict:
+    """Shallow-merge UI preferences into the user's JSON blob (each key is
+    set independently, so the frontend can persist one pref at a time —
+    e.g. a splitter drag — without resending the whole blob)."""
+    prefs = dict(user.ui_prefs or {})
+    prefs.update(body or {})
+    user.ui_prefs = prefs
+    await session.commit()  # persist before the response
+    return {"prefs": prefs}
 
 
 @router.put("/me/password", status_code=204)

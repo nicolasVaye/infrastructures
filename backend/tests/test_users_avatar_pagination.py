@@ -15,6 +15,7 @@ async def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/t.db")
     monkeypatch.setenv("JWT_SECRET", "x" * 40)
     monkeypatch.setenv("INSECURE_DEV", "1")
+    monkeypatch.setenv("ADMIN_2FA_REQUIRED", "0")
     from app.core import config
     config.get_settings.cache_clear()
     import app.core.db as db

@@ -1,0 +1,107 @@
+# TO_DO.order — ordre d'attaque conseillé des items TO_DO.to_code / TO_DO.perfs
+
+Décision prise à v7.99, après la passe dette (découpage, unification des
+arbres) et le renforcement des filets de tests (12 scénarios E2E).
+Croise urgence, effort et dépendances. Chaque étape se valide par les
+outils existants (suite E2E, logger `perf`, `make perf`, `make perf-ui`).
+
+## Étape 0 — Secrets (≈ 10 min, AVANT tout le reste) — FAIT (v8.0)
+
+Rien d'autre n'est plus important : le seul trou actif de la plateforme.
+
+- [x] **JWT_SECRET** : le `.env` porte le placeholder du README
+      (`generate-a-long-random-string-here`) — n'importe qui lisant le
+      dépôt peut forger un token admin. Générer un vrai secret ET
+      ajouter les placeholders du README à la liste des « défauts
+      connus » de `validate_runtime_secrets` (sinon le fail-fast ne
+      rattrapera pas la next fois).
+- [x] **VAULT_MASTER_KEY** (base64, 32 octets) : dans la foulée, pour
+      découpler le coffre du JWT_SECRET — sinon la rotation du secret
+      précédent rendrait toutes les entrées indéchiffrables (409).
+- ⚠ Après le changement de JWT_SECRET : les sessions existantes sont
+  invalidées (re-login attendu), le faire à un moment calme.
+
+*Ref : TO_DO.to_code §2 (deux premiers items).*
+
+## Étape 1 — Passe perf n° 1 (une session, gain mesurable) — FAIT (v8.0 : 143 → 53 appels/sonde)
+
+Les cibles qui se touchent, faites ensemble — plus deux gains rapides du
+même coup :
+
+- [x] **Cache paresseux par clé** (perfs cible 1) : `_load_cache` ne
+      charge plus les 4 listes partout ; à la demande avec TTL court
+      (~5 s) ou endpoint bulk `GET /dcim/bootstrap`.
+- [x] **Déduplication des fetchs d'un cycle** (perfs cible 2) : les
+      refreshables de section relisent `cache` au lieu de re-fetcher
+      (racks+devices chargés 2× aujourd'hui).
+- [x] **Backoff du poll 30 s** (perfs cible 3, variante la moins
+      chère) : espacer le poll quand le SSE est vivant — quelques
+      lignes, zéro risque backend.
+- [x] **Cache de la clé du coffre** (perfs cible 6) : clé PBKDF2 dérivée
+      une fois par processus (invalidation sur changement de config) —
+      ~27 ms gagnés par reveal.
+
+**Validation** : `grep perf` avant/après sur une navigation (budget :
+≤ 6 appels/build, 0 pour un poll sans changement — cf. tableau des
+budgets dans TO_DO.perfs) + suite E2E complète + `test_perf_volume`
+recalibré.
+
+*Ref : TO_DO.perfs cibles 1, 2, 3-backoff, 6.*
+
+## Étape 2 — CI E2E (une session courte) — FAIT (v8.1, adapté Gitea Actions)
+
+Le projet vit sur un **Gitea privé** : la CI utilise **Gitea Actions**
+(syntaxe GitHub-compatible, dossier canonique `.gitea/workflows/`,
+l'ancien `.github/workflows/ci.yml` est supprimé pour éviter la double
+exécution — Gitea lit les deux répertoires).
+
+- [x] **Workflow** `.gitea/workflows/ci.yml` : job `quality` (compileall +
+      i18n + ruff + pytest) à chaque push/PR, job `e2e` qui démarre la
+      stack SANS Keycloak (`make up-core`), installe Playwright chromium,
+      génère un `.env` de CI (secrets forts aléatoires — le fail-fast
+      les exige) et joue `make test-e2e-smoke`. Suite **complète**
+      (~30 min) à la demande : *Run workflow* avec `full=true`.
+- [x] **Cibles Makefile locales** (ce que la CI appelle est jouable en
+      local, mêmes commandes) : `make test-e2e-smoke` (3 scénarios
+      critiques : `test_rack_dot`, `test_tree_clicks`,
+      `test_rack_delete_blocked`, ~5 min), `make gate` (check + smoke),
+      `make gate-full` (check + 12 scénarios), `make up-core`.
+- [x] **Hook pre-push optionnel** : `make install-hooks` (core.hooksPath →
+      `.githooks/pre-push` = `make check`, contournable `--no-verify`).
+- [x] Fix au passage : `make help` n'affichait aucun target contenant un
+      chiffre (`test-e2e` était invisible depuis sa création) — regex
+      corrigé.
+- ⚠ **À vérifier côté Nicolas** : l'act_runner doit avoir Docker/compose v2
+      dans le job ET un réseau partagé avec la stack qu'il démarre
+      (les tests joignent localhost:8080/8000). Prérequis détaillés en
+      tête du workflow. La suite E2E jouée via CI nécessite 2FA
+      désactivée sur le compte admin seedé (cas d'un seed frais).
+
+*Ref : TO_DO.to_code §3 (premier item CI).*
+
+## Étape 3 — Retour au produit : la roadmap
+
+L'hygiène est faite (dette structurelle payée, filets posés, secrets
+réels) : le bon choix devient le produit, pas la dette résiduelle.
+
+- [ ] **Phase B — Infrastructures & infos d'accès** (le registre de
+      jobs/workers existant est le socle).
+- [ ] **Phase A-bis — Contrats & facturation** (CRON mensuel via le
+      scheduler ; le coût d'acquisition existe déjà, le facturé arrive
+      ici).
+
+*Ref : TO_DO.to_code §1.*
+
+## À ne PAS faire maintenant (et pourquoi)
+
+| Item | Raison |
+|---|---|
+| Migration client async (perfs cible 7) | Le chantier le plus risqué ; les cibles 1-3 le désamorcent en partie ; à planifier APRÈS la phase B, par étapes avec la suite E2E en filet |
+| Découpage étape 3 (sites.py/racks.py) | L'état actuel (orchestrateur + 6 modules) est sain ; valeur restante esthétique |
+| CSP, rate-limit API global, TLS inter-services | P2/P3 — aucun ne bouche un trou actif une fois les secrets réels |
+| Surveillance innerHTML en CI, E2E /account 2FA-UI, overview E2E | Bonnes idées, à glisser dans les interstices des étapes 1-3, pas des chantiers en soi |
+
+## Résumé en une ligne
+
+**Secrets → perf 1+2+6+backoff → CI E2E → phase B.** *(étapes 0-2 faites
+v8.0/v8.1 ; prochaine : phase B)*

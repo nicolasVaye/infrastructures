@@ -225,6 +225,28 @@ body { font-size: var(--app-font-size) !important; }
 .q-field__marginal {
   height: 36px !important;
 }
+/* TEXTAREAS are multiline: exempt them from the dense 36px control
+   cap above — a q-textarea's control/container must grow WITH its
+   content, or the native textarea OVERFLOWS its 36px field and
+   overlaps everything below (the "not multiline" address bug,
+   v8.25: the field rendered one-line tall while its content was
+   actually 5 lines, drawn OVER the following fields). */
+.q-field.q-textarea,
+.q-field.q-textarea .q-field__control,
+.q-field.q-textarea .q-field__control-container {
+  min-height: 0 !important;
+  height: auto !important;
+}
+.q-field.q-textarea .q-field__native {
+  min-height: calc(3 * 1.5em) !important;  /* 3-line minimum */
+  height: auto !important;
+  line-height: 1.5 !important;
+  padding-top: 6px !important;
+  padding-bottom: 6px !important;
+}
+.q-field.q-textarea .q-field__marginal {
+  height: auto !important;
+}
 .q-field--outlined.q-field--labeled .q-field__native,
 .q-field--outlined.q-field--float .q-field__native {
   padding-top: 0 !important;
@@ -290,6 +312,21 @@ body { font-size: var(--app-font-size) !important; }
   font-size: var(--text-xs) !important;
   color: var(--danger) !important;
   margin-top: 4px !important;
+}
+/* Site address box: Quasar's autogrow starts the native textarea at
+   ONE row and ignores the `rows` prop — short addresses looked like a
+   single-line input. The selector must OUTSPECIFY the dense-field
+   rules above (.q-field--outlined .q-field__native { … !important })
+   — all !important, so SPECIFICITY is the tiebreaker. */
+.q-field.q-textarea.address-area .q-field__native {
+  min-height: 116px !important;
+  resize: none;
+}
+/* Address field marked when the address does NOT match the room's map
+   pin (forward-geocoding it lands > 100 m away): pastel orange
+   background + tooltip, set dynamically by mark_address_mismatch(). */
+.q-field.address-area.address-mismatch .q-field__control {
+  background: rgba(245, 158, 11, 0.22) !important;
 }
 
 
@@ -427,7 +464,41 @@ body { font-size: var(--app-font-size) !important; }
   white-space: nowrap !important;
 }
 .data-table tbody tr:last-child td { border-bottom: none !important; }
-.data-table tbody tr:hover td { background: var(--faint) !important; }
+.data-table:not(.dcim-table):not(.dcim-table *) tbody tr:hover td { background: var(--faint) !important; }
+
+/* Quasar tables (ui.table, used by the DCIM views) aligned with the
+   .data-table design-system recipe: same header style (uppercase, muted,
+   faint background), same cell padding/borders/hover, so every table in
+   the app renders identically whether it is hand-rolled or Quasar. */
+table.q-table {
+  border-collapse: collapse !important;
+  font-size: var(--text-sm) !important;
+}
+table.q-table thead th {
+  text-align: left !important;
+  padding: 12px 16px !important;
+  font-weight: var(--font-medium) !important;
+  color: var(--muted-fg) !important;
+  border-bottom: 1px solid var(--border) !important;
+  font-size: var(--text-sm) !important;
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  white-space: nowrap !important;
+}
+table.q-table tbody td {
+  padding: 12px 16px !important;
+  color: var(--fg) !important;
+  border-bottom: 1px solid var(--border) !important;
+  vertical-align: middle !important;
+}
+table.q-table tbody tr:last-child td { border-bottom: none !important; }
+/* The grey hover band deliberately excludes the DCIM tables (.dcim-table):
+   the grey (painted on the CELLS, !important) was masking the selection
+   bands — excluding them means NO cascade fight at all. */
+/* NOTE: NiceGUI ui.table(...).classes('dcim-table') lands on the CONTAINER
+   div, not on the inner <table class="q-table"> — excluding by ancestor
+   with :not(.dcim-table *) is the only reliable pattern. */
+table.q-table:not(.dcim-table):not(.dcim-table *) tbody tr:hover td { background: var(--faint) !important; }
 
 /* Small screens: scroll the table horizontally instead of widening the page */
 @media (max-width: 1024px) {
@@ -521,41 +592,79 @@ body { font-size: var(--app-font-size) !important; }
    drift. Out of flow, it neither scrolls with the links nor gets pushed
    by them (its containing block sits outside the scroll area, so the
    drawer's overflow never clips it either). */
+/* FULL drawer height: the handle is a thin strip along the drawer's right
+   edge (the icon stays vertically centered via flex) — the whole edge is
+   the grab zone, not a small pill in the middle. */
 .sidebar-collapse-handle {
   position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  right: -5px;
-  width: 10px;
-  height: 88px;
+  top: 0;
+  bottom: 0;
+  right: -8px;
+  width: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: ew-resize;
-  background: var(--panel-bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  /* TRANSPARENT by default: the handle sits ON the drawer's right edge,
+     above the nav links — an opaque background would bite into the
+     active link's selection pill. It only appears on hover/active. */
+  background: transparent;
+  border: 1px solid transparent;
+  border-left: none;
+  border-radius: 0 8px 8px 0;
   color: var(--muted-fg);
   z-index: 3000;
-  transition: background var(--transition),
-              color var(--transition), height var(--transition);
+  /* the chevron glyph must never be clipped by the handle box */
+  overflow: visible;
+  transition: background var(--transition), color var(--transition),
+              border-color var(--transition);
   user-select: none;
   touch-action: none;
 }
 .sidebar-collapse-handle:hover,
 .sidebar-collapse-handle:active {
   background: var(--secondary);
+  border-color: var(--border);
   color: var(--fg);
-  height: 120px;
 }
 .sidebar-collapse-handle-icon {
-  font-size: 12px !important;
+  /* small enough to fit ENTIRELY inside the 16px handle (no truncated tip) */
+  font-size: 10px !important;
   transition: transform 0.3s ease-in-out;
   pointer-events: none;
 }
 /* On mobile the drawer overlays the page, so the handle makes no sense */
 @media (max-width: 1023.98px) {
   .sidebar-collapse-handle { display: none !important; }
+}
+
+/* Collapsed column (splitter click): the content is hidden and the column
+   becomes a thin strip with a single restore icon — the strip itself is
+   the affordance: clicking it restores the previous width (handled in
+   _PLAN_JS). */
+/* flex-column on BOTH collapsed columns (the tree box already has it
+   inline; the props panel is a plain block) so the restore icon is
+   vertically CENTERED in the strip, not stuck at the top. */
+.plan-collapsed {
+  padding: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+.plan-collapsed > *:not(.col-restore-hint) { display: none !important; }
+.col-restore-hint { display: none; }
+.plan-collapsed > .col-restore-hint {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  cursor: pointer;
+  color: var(--muted-fg);
+}
+.plan-collapsed > .col-restore-hint:hover {
+  color: var(--fg);
+  background: var(--secondary);
 }
 
 /* Icon-only hover hints (nav-item tooltips): shown while the sidebar is too
@@ -714,6 +823,10 @@ q-menu {
   align-items: stretch;
   padding: 0;
   gap: 0;
+  /* NEVER a horizontal scrollbar: at the mini (icon-only) width some
+     rows are a few px wider than the drawer on some engines (Chrome),
+     which showed a bottom scrollbar — clip X, keep the vertical scroll. */
+  overflow-x: hidden;
   /* Slim design-integrated scrollbar, consistent across engines: thin
      rounded thumb over a transparent track (Chrome via ::-webkit-scrollbar,
      Firefox via scrollbar-width/scrollbar-color). */
@@ -814,6 +927,24 @@ q-menu {
 }
 .q-drawer .q-icon.text-2xl {
   margin-left: 2.25rem !important;
+}
+/* Icon-only (collapsed) sidebar: center the icons and drop the left
+   margin, so the mini width hugs the icon size instead of wasting space. */
+body:not(.sidebar-wide) .q-drawer .q-icon.text-2xl {
+  margin-left: 0 !important;
+}
+body:not(.sidebar-wide) .q-drawer--left .nicegui-row,
+body:not(.sidebar-wide) .q-drawer--left .sidebar-row {
+  justify-content: center !important;
+  gap: 0 !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+/* the collapsed label keeps width 0 but its ml-3 margin would still
+   shift the icon off-center */
+body:not(.sidebar-wide) .q-drawer .sidebar-label {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
 }
 .nav-link-active .q-icon,
 .nav-icon-active {
@@ -1326,6 +1457,19 @@ body:not(.sidebar-wide) .sidebar-nav-branch-chevron {
 @keyframes toast-spin {
   to { transform: rotate(360deg); }
 }
+/* Solid amber variant: the map "move in progress" toast — the movable
+   objects are the amber room pastilles, the whole toast reads as one. */
+.toast-solid-warning {
+  background: #f59e0b;
+  border-color: #b45309;
+}
+.toast-solid-warning .toast-title { color: #fff; }
+.toast-solid-warning .toast-message { color: rgba(255, 255, 255, 0.92); }
+.toast-solid-warning .toast-spinner {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+}
+
 .toast-spinner {
   width: 20px;
   height: 20px;
@@ -1665,3 +1809,116 @@ body.body--dark .q-table { background: transparent; }
 
 /* The GitHub mark is a black SVG: invert it so it stays visible */
 body.body--dark img[src*="GitHub"] { filter: invert(1); }
+
+/* -- DCIM site map (Leaflet overlays, light & dark themes) ------------- */
+
+/* Permanent site label (violet globe glyph + name) pinned above the
+   site's dashed zone circle — violet is the SITE identity color (blue is
+   the datacenter, amber the room) */
+.leaflet-tooltip.site-code-label {
+    background: #8b5cf6;
+    color: #fff;
+    border: none;
+    box-shadow: none;
+    border-radius: 6px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.leaflet-tooltip.site-code-label::before { display: none; }
+
+/* Invisible 0x0 anchor carrying the site label on the zone circle's top
+   edge (must not show Leaflet's default white divIcon box) */
+.site-label-anchor.leaflet-div-icon {
+    background: transparent;
+    border: none;
+}
+
+/* Count inside a cluster circle */
+.leaflet-tooltip.cluster-count {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #fff;
+    font-weight: 700;
+    font-size: 12px;
+    padding: 0;
+}
+.leaflet-tooltip.cluster-count::before { display: none; }
+
+/* Selected site row (highlight flag lives in the actions cell): the
+   colored band ALSO applies on :hover — Quasar's grey hover row used to
+   cover the tint, making a selected row indistinguishable under the
+   mouse. A 3px left accent bar marks the selection at a glance. */
+.q-table tbody tr:has(td .site-sel-flag),
+.q-table tbody tr:has(td .site-sel-flag):hover {
+    background: rgba(59, 130, 246, 0.20) !important;
+    box-shadow: inset 3px 0 0 #3b82f6;
+    font-weight: 700;
+}
+
+/* Room name pinned right of its amber square on the site map */
+.leaflet-tooltip.room-name-label {
+    background: rgba(245, 158, 11, 0.92);
+    color: #18181b;
+    border: none;
+    box-shadow: none;
+    border-radius: 4px;
+    padding: 1px 5px;
+    font-size: 10px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.leaflet-tooltip.room-name-label::before { display: none; }
+
+/* Datacenter label: same pill shape, BLUE (the datacenter identity
+   color) instead of the rooms' amber */
+.leaflet-tooltip.room-name-label.label-dc {
+    background: rgba(59, 130, 246, 0.92);
+    color: #fff;
+}
+
+/* Selected ROOM row: orange tint + accent bar, kept on hover too. */
+.q-table tbody tr:has(td .room-sel-flag),
+.q-table tbody tr:has(td .room-sel-flag):hover {
+    background: rgba(245, 158, 11, 0.22) !important;
+    box-shadow: inset 3px 0 0 #f59e0b;
+    font-weight: 700;
+}
+
+/* Corner drag handle resizing the /dcim/sites map */
+.dcim-map-resize-handle {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 20px;
+    height: 20px;
+    cursor: nwse-resize;
+    z-index: 500;
+    background: linear-gradient(135deg, transparent 0 48%, var(--border) 48% 52%,
+                                transparent 52% 68%, var(--border) 68% 72%,
+                                transparent 72% 88%, var(--border) 88% 92%,
+                                transparent 92% 100%);
+    border-bottom-right-radius: 8px;
+    opacity: 0.6;
+}
+.dcim-map-resize-handle:hover { opacity: 1; background-color: var(--accent); }
+
+/* Ctrl+click "pick up" move mode on the DCIM map */
+.nicegui-leaflet.map-moving,
+.nicegui-leaflet.map-moving .leaflet-interactive,
+.nicegui-leaflet.map-moving .leaflet-container {
+    cursor: move !important;
+}
+
+/* Body-level move-mode cursor (body class survives every Vue patch) */
+body.dcim-map-moving .dcim-map-wrap,
+body.dcim-map-moving .dcim-map-wrap * {
+    cursor: move !important;
+}
+
+/* DCIM table hover/selection rules moved INLINE (dcim_content): the
+   shared CSS is served through the service-worker cache — a stale cache
+   kept the grey hover band alive on the user's browser. Inline styles
+   travel with the websocket page build and are always fresh. */

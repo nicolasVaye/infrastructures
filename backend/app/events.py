@@ -120,6 +120,24 @@ async def notify_event(session: AsyncSession, event_type: str, **payload) -> Non
     await session.execute(text(f"SELECT pg_notify({CHANNEL!r}, :p)"), {"p": data})
 
 
+async def commit_with_events(session: AsyncSession, *events: tuple[str, dict]) -> None:
+    """Emit change events INSIDE the transaction, then COMMIT before the
+    HTTP response leaves.
+
+    Preferred over a bare ``session.commit()`` in every mutating endpoint:
+    the dependency teardown commits too late (after the response is sent —
+    FastAPI >= 0.106 runs yield-dependency teardown post-response), which
+    caused the "200 + success toast but nothing persisted" bug class.
+    pg_notify is only delivered by a commit, so events emitted here reach
+    SSE subscribers exactly when the data is persisted — never phantom.
+
+        await commit_with_events(session, ("dcim_changed", {"kind": "rack"}))
+    """
+    for event_type, payload in events:
+        await notify_event(session, event_type, **payload)
+    await session.commit()
+
+
 def _fanout(raw: str, *, seq: int | None = None) -> None:
     """Assign a sequence number, buffer the event, push to subscribers."""
     global _seq, _fanouts

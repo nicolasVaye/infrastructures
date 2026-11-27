@@ -41,6 +41,14 @@ _ACTION_META: dict[str, tuple[str, str]] = {
     AuditAction.IDP_CREATED.value:      ('add_link', 'badge badge-success'),
     AuditAction.IDP_UPDATED.value:      ('edit_note', 'badge badge-info'),
     AuditAction.IDP_DELETED.value:      ('link_off', 'badge badge-danger'),
+    AuditAction.REFRESH_REUSED.value:   ('warning', 'badge badge-danger'),
+    AuditAction.TWOFA_ENABLED.value:    ('verified_user', 'badge badge-success'),
+    AuditAction.TWOFA_DISABLED.value:   ('shield', 'badge badge-warning'),
+    AuditAction.TWOFA_FAILED.value:     ('gpp_bad', 'badge badge-danger'),
+    AuditAction.ELEVATED.value:         ('admin_panel_settings', 'badge badge-success'),
+    AuditAction.ELEVATION_FAILED.value: ('gpp_bad', 'badge badge-danger'),
+    AuditAction.PASSWORD_REVEALED.value:      ('visibility', 'badge badge-warning'),
+    AuditAction.PASSWORD_REVEAL_FAILED.value: ('visibility_off', 'badge badge-danger'),
 }
 
 _DEFAULT_META = ('history', 'badge badge-default')
@@ -80,6 +88,41 @@ _AUDIT_THEMES: list[tuple[str, tuple[str, ...]]] = [
     ('audit.group.jobs', (
         AuditAction.JOB_SUBMITTED.value,
         AuditAction.JOB_CANCELLED.value,
+    )),
+    ('audit.group.security', (
+        AuditAction.TWOFA_ENABLED.value,
+        AuditAction.TWOFA_DISABLED.value,
+        AuditAction.TWOFA_FAILED.value,
+        AuditAction.ELEVATED.value,
+        AuditAction.ELEVATION_FAILED.value,
+        AuditAction.REFRESH_REUSED.value,
+    )),
+    ('audit.group.vault', (
+        AuditAction.PASSWORD_ENTRY_CREATED.value,
+        AuditAction.PASSWORD_ENTRY_UPDATED.value,
+        AuditAction.PASSWORD_ENTRY_DELETED.value,
+        AuditAction.PASSWORD_REVEALED.value,
+        AuditAction.PASSWORD_REVEAL_FAILED.value,
+    )),
+    ('audit.group.dcim', (
+        AuditAction.DCIM_SITE_CREATED.value,
+        AuditAction.DCIM_SITE_UPDATED.value,
+        AuditAction.DCIM_SITE_DELETED.value,
+        AuditAction.DCIM_ROOM_CREATED.value,
+        AuditAction.DCIM_ROOM_UPDATED.value,
+        AuditAction.DCIM_ROOM_DELETED.value,
+        AuditAction.DCIM_RACK_CREATED.value,
+        AuditAction.DCIM_RACK_UPDATED.value,
+        AuditAction.DCIM_RACK_DELETED.value,
+        AuditAction.DCIM_DEVICE_CREATED.value,
+        AuditAction.DCIM_DEVICE_UPDATED.value,
+        AuditAction.DCIM_DEVICE_DELETED.value,
+        AuditAction.DCIM_MODEL_CREATED.value,
+        AuditAction.DCIM_MODEL_UPDATED.value,
+        AuditAction.DCIM_MODEL_CLONED.value,
+        AuditAction.DCIM_MODEL_DELETED.value,
+        AuditAction.DCIM_ATTACHMENT_ADDED.value,
+        AuditAction.DCIM_ATTACHMENT_DELETED.value,
     )),
 ]
 
@@ -214,6 +257,9 @@ def content() -> None:
             with get_session() as session:
                 removed = AuditService(session).clear()
         except Exception as exc:  # noqa: BLE001  surfaced to the admin
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
             await info_dialog(str(exc), title=t('audit.clear_title'), danger=True)
             return
         notify(t('audit.cleared').format(n=removed), type='warning')

@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.db import SessionRecord, utcnow
-from app.core.security import AdminUser, CurrentUser, DbSession
+from app.core.security import AdminUser, CurrentUser, DbSession, ElevatedAdmin
 from app.events import notify_event
 from app.services import connected_sessions, record, revoke_session
 from shared.enums import AuditAction
@@ -59,7 +59,7 @@ async def my_sessions(user: CurrentUser, session: DbSession) -> list[SessionOut]
 
 
 @router.delete("/sessions/{session_id}", status_code=204)
-async def kick_session(session_id: str, admin: AdminUser, session: DbSession) -> None:
+async def kick_session(session_id: str, admin: ElevatedAdmin, session: DbSession) -> None:
     """Revoke any session (kick a user)."""
     if not await revoke_session(session, session_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Session not found or already revoked")
@@ -68,3 +68,7 @@ async def kick_session(session_id: str, admin: AdminUser, session: DbSession) ->
     await notify_event(session, "sessions_changed")
     await record(session, AuditAction.SESSION_REVOKED, user_id=admin.id,
                  username=admin.username, target=session_id)
+    # Commit BEFORE the 204 is sent: the dependency teardown commits after
+    # the response, so a kick read right away (or a failed teardown commit)
+    # would still show the session as connected.
+    await session.commit()

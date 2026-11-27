@@ -1,0 +1,163 @@
+# TO_DO.perfs — instrumentation, mesures réelles et cibles d'amélioration
+
+Chaque requête est chronométrée des DEUX côtés depuis v7.97 : le client HTTP
+du frontend (logger `perf`, une ligne par appel REST, WARNING au-delà de
+200 ms) et un middleware backend (logger `perf`, WARNING au-delà de 300 ms,
+`/events` et heartbeat exclus).
+
+**État d'avancement (v8.0) : cibles 1, 2, 3-backoff et 6 IMPLÉMENTÉES**
+(mesure après : **53 appels REST pour la même sonde qui en faisait 143** —
+~5 par page au lieu de 10-12, plus aucun doublon dans un cycle, poll
+désarmé quand le SSE est sain). Restent : cibles 4 (N+1 attachments),
+5 (KPIs overview via un endpoint /dcim/stats) et 7 (client async).
+
+## Comment lire les mesures
+
+```bash
+docker compose logs frontend | grep "perf | REST"   # côté frontend
+docker compose logs backend  | grep "perf | REST"   # côté backend
+docker compose logs frontend | grep "Page '"        # temps de build par page
+make perf                                            # p50/p95 par endpoint authentifié
+make perf-ui                                         # temps d'affichage navigateur (Playwright)
+```
+
+## Mesures de référence (dataset de dev, 5 racks, 2 sessions)
+
+### Endpoints (make perf, 10 échantillons)
+
+Tous les endpoints de base sont sains — p95 < 20 ms, aucun au-dessus du
+seuil de 300 ms :
+
+```
+/activity/sessions   p95 17.6 ms    /auth/me           p95  6.8 ms
+/activity/users      p95  7.3 ms    /users?limit=200    p95  5.9 ms
+/audit?limit=50      p95  5.5 ms    /jobs?limit=50     p95  5.2 ms
+/health              p95  4.4 ms    /sessions          p95  4.0 ms
+```
+
+### Builds de pages (logger `pages`)
+
+62 à 151 ms par sous-page DCIM (le seuil WARNING de 1,5 s est loin).
+Le risque n'est donc pas la latence unitaire mais le NOMBRE d'appels.
+
+### Appels REST par navigation (logger `perf`)
+
+Motif observé sur CHAQUE navigation de sous-page DCIM :
+
+```
+GET /auth/elevation        (jauge 2FA — 1 par build, 5-8 ms)
+GET /dcim/sites           } _load_cache() : les QUATRE listes
+GET /dcim/rooms           }   chargées à CHAQUE build et à
+GET /dcim/rack-models     }   chaque rafraîchissement (SSE + poll 30 s)
+GET /dcim/device-models   }
+GET /dcim/racks + /dcim/devices   (section racks : re-fetchées une 2e
+                                    fois par le tree/plan dans le même cycle)
+```
+
+Sur la sonde (6 navigations, ~40 s) : **143 appels REST** — soit ~10-12
+appels par build, dont la moitié redondante. À l'échelle (volume du
+test_perf_volume : 450 users, 600 sessions, 3000 audit), chaque poll 30 s
+de chaque onglet ouvert re-télécharge l'intégralité des listes.
+
+### Mesure complémentaire (v7.99) : coût crypto du coffre
+
+La clé maîtresse du coffre (`app/core/vault.py`) est DÉRIVÉE à chaque
+appel `encrypt`/`decrypt` : PBKDF2-HMAC-SHA256, 200 000 itérations =
+**~27 ms par dérivation** mesurés sur la machine hôte — chaque révélation
+ou sauvegarde d'entrée paie ce coût en plus de l'opération elle-même.
+Ce n'est pas un goulot utilisateur (révélations ponctuelles), mais c'est
+du CPU pur perdu à chaque appel pour un secret constant en processus.
+
+## Cibles d'amélioration, par impact
+
+### 1. P1 — Cache paresseux par clé (dcim/_load_cache) — FAIT (v8.0)
+
+**Constat** : `_load_cache()` charge sites + rooms + rack-models +
+device-models sur TOUTES les sous-pages, y compris celles qui n'en ont pas
+besoin (models n'utilise ni sites ni rooms ; devices n'utilise pas
+rack-models). Les 4 fetchs sont aussi re-exécutés à chaque SSE/poll.
+**Action** : charger à la demande par clé avec TTL court (ex. 5 s), ou un
+endpoint bulk `GET /dcim/bootstrap` qui renvoie les 4 listes en une
+requête. Gain immédiat : 4 appels → 0-1 par cycle.
+
+### 2. P1 — Déduplication des fetchs d'un même cycle — FAIT (v8.0, epoch bumpée par écritures ET signaux SSE)
+
+**Constat** : sur /dcim/racks, un même cycle charge racks+devices DEUX
+fois (le tree les fetche en plus du cache/rafraîchissement) ; sur
+/dcim/devices pareil. Le garde de signature `_views_sig` évite les
+REBUILDS mais pas les FETCHS.
+**Action** : le refreshable d'une section lit dans `cache` (rafraîchi une
+fois par cycle) au lieu de re-fetcher ; ou un mini contexte « cycle » qui
+déduplique par (méthode, path) pendant un rafraîchissement SSE/poll.
+
+### 3. P2 — Arrêter de re-télécharger l'inchangeable (poll 30 s) — FAIT (v8.0, backoff quand SSE sain)
+
+**Constat** : le fallback 30 s refetch TOUT, même sans événement SSE.
+**Actions possibles** (par coût croissant) :
+- backoff : si un SSE est arrivé récemment, espacer le poll (60-120 s) ;
+- `If-None-Match`/ETag sur les listes DCIM → 304 sans corps (le backend
+  calcule un hash trivial des updated_at max) ;
+- conditionner le refetch à la valeur du compteur SSE uniquement et
+  supprimer le poll des pages déjà abonnées (le watchdog client couvre
+  déjà la coupure de flux).
+
+### 4. P2 — N+1 attachments de la vue de baie
+
+**Constat** (code, `rack_view.py`) : l'élévation fetche
+`GET /dcim/attachments` UNE FOIS PAR MODÈLE d'équipement racké (et par
+vue ouverte). Avec 20 équipements de 10 modèles : 10 requêtes + occupancy
++ devices.
+**Action** : endpoint `GET /dcim/attachments?entity_type=device_model`
+multi-ids (`entity_id__in=1,2,3`), ou inclure les ids d'images dans
+`GET /dcim/racks/{id}/occupancy`.
+
+### 5. P2 — KPIs de l'overview
+
+**Constat** : chaque rafraîchissement de l'overview refetch
+racks + devices (en plus des 4 listes du cache) pour recalculer les stats.
+**Action** : endpoint `GET /dcim/stats` (agrégat côté backend, une seule
+requête), ou cache court des deux listes.
+
+### 6. P2 — Clé maîtresse du coffre : mettre la dérivation en cache — FAIT (v8.0)
+
+**Constat** (mesure v7.99) : PBKDF2 200k = ~27 ms, exécutés à CHAQUE
+encrypt/decrypt alors que la clé est constante tant que la config ne
+change pas. Le KDF protège contre le brute-force HORS ligne d'un dump —
+le dériver une fois par processus ne réduit pas la sécurité (le secret
+vite déjà en clair dans l'environnement du process).
+**Action** : cache module-level de la clé dérivée (invalidé si
+`VAULT_MASTER_KEY`/`jwt_secret` changent — pratique : hasher la config
+comme clé de cache), et conserver les 200k itérations. Gain : reveal de
+~30 ms → <1 ms.
+
+### 7. P1 — Client sync dans l'event loop (transverse)
+
+**Constat** : chaque appel REST (5-8 ms) BLOQUE l'event loop NiceGUI —
+sous charge (plusieurs onglets, builds 100 ms+), les interactions se
+sérialisent. C'est le plafond de verre structurel.
+**Action** : plan de migration async déjà documenté (AGENTS v7.96 §5) ;
+en attendant, l'arrivée des cibles 1-3 réduit mécaniquement le nombre
+d'appels bloquants.
+
+## Outillage existant (à rejouer après chaque changement)
+
+- `make perf` : p50/p95 par endpoint authentifié, exit 2 si dépassement ;
+- `make perf-ui` : temps d'affichage réel par page + activation d'onglets ;
+- `backend/tests/test_perf_volume.py` : sentinelles de latence sur base
+  seedée volumineuse — À RECALIBRER après la mise en place du cache
+  paresseux (les budgets actuels valident la forme des requêtes, pas le
+  nombre d'appels par cycle) ;
+- logger `perf` des deux côtés : la mesure de la vérité ;
+- `make test-e2e` : la suite compte désormais **14 scénarios (~33 min)**
+  (test_buttons ~8 min et test_tree_clicks ~2 min inclus) — à prendre en
+  compte dans le budget d'un futur job CI (voir TO_DO.to_code §3).
+
+## Budgets proposés (à valider après items 1-2)
+
+| Cycle                          | Aujourd'hui | Cible |
+|--------------------------------|-------------|-------|
+| Build d'une sous-page DCIM     | 10-12 appels| ≤ 6   | ATTEINT (~5, v8.0) |
+| Poll 30 s sans changement     | 6-10 appels | 0     | ATTEINT (0, v8.0) |
+| Ouverture vue de baie (10 modèles) | ~13 appels | ≤ 4   |
+| Reveal d'une entrée du coffre  | ~27 ms de KDF gâchés | 0 (cache clé) | ATTEINT (v8.0) |
+| Latence p95 endpoint           | < 20 ms     | inchangé |

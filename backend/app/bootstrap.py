@@ -64,6 +64,11 @@ _WEAK_SECRETS = {
     "change_me_in_production", "change-me-in-production", "changeme",
     "please-change-me", "secret", "test", "test-secret", "insecure",
     "admin",
+    # The values shipped in the public .env.example / README: >= 32 chars
+    # so the LENGTH check alone let them through (v7.100 — the live .env
+    # actually ran with the README JWT_SECRET placeholder).
+    "generate-a-long-random-string-here",
+    "generate-another-long-random-string",
 }
 
 
