@@ -210,7 +210,7 @@ class AuditLogRecord(Base):
 class JobRecord(Base):
     """A unit of work submitted through the API, executed by workers.
 
-    The table doubles as the job queue: workers claim rows with
+    The table doubles as the job queue: the claim endpoint claims rows with
     ``SELECT ... FOR UPDATE SKIP LOCKED`` so N workers can scale horizontally.
     """
 
@@ -227,10 +227,151 @@ class JobRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Jobs scheduling (TO_DO.jobs_scheduling): tenant (D6, forward-looking,
+    # plain column no FK), the claiming worker, the pinned git commit (D8),
+    # the job lease (D7) and the job-token jti (D3).
+    tenant_id: Mapped[int | None] = mapped_column(index=True)
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id"), index=True)
+    commit_hash: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    job_token_jti: Mapped[str | None] = mapped_column(String(64))
 
     __table_args__ = (
         Index("ix_jobs_claim", "status", "priority"),
     )
+
+
+# -- Jobs scheduling platform (TO_DO.jobs_scheduling) --------------------------
+#
+# Workers are identified API clients (D5): they hold NO database credential,
+# only an api_key (hashed at rest like passwords) + a CIDR allowlist. The
+# job secret vault is a SEPARATE domain from the personal password vault
+# (P6): system-owned secrets, encrypted at rest with the same Fernet layer,
+# never readable by a human through the API — only deliverable once to an
+# identified worker for a specific job. tenant_id columns are plain indexed
+# columns without FK (the tenants table arrives with the multi-tenant
+# phase, D6 — same forward-looking pattern as racks.owner_tenant_id).
+
+class WorkerRecord(Base):
+    """A worker: an identified client of the API that claims and runs jobs."""
+
+    __tablename__ = "workers"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int | None] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    label: Mapped[str | None] = mapped_column(String(255))
+    # CIDR allowlist of allowed source IPs (checked at login AND at every
+    # sensitive call: claim, credentials).
+    cidr_allowlist: Mapped[list | None] = mapped_column(JSON)
+    # sha256 of the api_key (high-entropy random): the key itself is shown
+    # once at creation and never stored.
+    api_key_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    is_active: Mapped[bool] = mapped_column(nullable=False, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # When the stale alert was last raised (avoids audit spam every tick).
+    stale_alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class JobSecretRecord(Base):
+    """A system-owned secret (deploy key, target credential…), encrypted at
+    rest. P6: no endpoint ever returns the plaintext to a human."""
+
+    __tablename__ = "job_secrets"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int | None] = mapped_column(index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    # Fernet token (AES-CBC+HMAC, fresh IV per save) — see app/core/vault.py.
+    ciphertext: Mapped[str] = mapped_column(Text, nullable=False)
+    rotation_hint: Mapped[str | None] = mapped_column(String(255))
+    created_by: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class JobSecretLinkRecord(Base):
+    """job_type -> secret_id: THE delivery perimeter (D2). A job of this
+    type can never receive secrets outside its links."""
+
+    __tablename__ = "job_secret_links"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    tenant_id: Mapped[int | None] = mapped_column(index=True)
+    job_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    secret_id: Mapped[int] = mapped_column(ForeignKey("job_secrets.id"), nullable=False, index=True)
+
+    secret: Mapped["JobSecretRecord"] = relationship(lazy="joined")
+
+    __table_args__ = (
+        Index("ix_job_secret_links_scope", "job_type", "tenant_id"),
+    )
+
+
+class JobSourceRecord(Base):
+    """Git source of a job_type (chantier 4): the worker fetches the pinned
+    commit with the deploy key, which is itself a job secret."""
+
+    __tablename__ = "job_sources"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    job_type: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    repo_url: Mapped[str] = mapped_column(String(500), nullable=False)
+    branch: Mapped[str] = mapped_column(String(128), nullable=False, server_default=text("'main'"))
+    deploy_key_secret_id: Mapped[int] = mapped_column(ForeignKey("job_secrets.id"), nullable=False)
+    entrypoint: Mapped[str] = mapped_column(String(255), nullable=False, server_default=text("'run.sh'"))
+    lockfile: Mapped[str] = mapped_column(String(128), nullable=False, server_default=text("'requirements.txt'"))
+    default_ref: Mapped[str | None] = mapped_column(String(128))
+
+
+class JobTypeRecord(Base):
+    """Registry of job types: per-type execution policy (D1 idempotent flag,
+    D3 redelivery window, max duration used for the job JWT exp)."""
+
+    __tablename__ = "job_types"
+
+    job_type: Mapped[str] = mapped_column(String(64), primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    max_duration_seconds: Mapped[int] = mapped_column(nullable=False, server_default=text("900"))
+    redelivery_window_seconds: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    idempotent: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+
+
+class JobTokenRecord(Base):
+    """One job JWT's jti: anti-replay anchor (D3/D4). Status active ->
+    consumed (one-shot) / delivered (re-deliverable within the window) /
+    revoked (cancel, worker kick)."""
+
+    __tablename__ = "job_tokens"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), nullable=False, index=True)
+    worker_id: Mapped[int | None] = mapped_column(ForeignKey("workers.id"), index=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, index=True,
+                                       server_default=text("'active'"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # End of the redelivery window (D3): None = one-shot strict.
+    delivered_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    delivery_count: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+
+
+class JobLogRecord(Base):
+    """Scrubbed capture of a job's stdout/stderr (chantier 8), stored in
+    Postgres with the rest (one DB, one backup). Full log reads are
+    admin+elevation only; retention is purged by the maintenance job."""
+
+    __tablename__ = "job_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    job_id: Mapped[int] = mapped_column(ForeignKey("jobs.id"), nullable=False, unique=True, index=True)
+    log: Mapped[str] = mapped_column(Text, nullable=False)
+    truncated: Mapped[bool] = mapped_column(nullable=False, server_default=text("false"))
+    bytes: Mapped[int] = mapped_column(nullable=False, server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
 
 
 class SettingRecord(Base):
@@ -243,7 +384,7 @@ class SettingRecord(Base):
 
 
 class ScheduleRecord(Base):
-    """CRON-based recurring job submission, consumed by the scheduler worker."""
+    """CRON-based recurring job submission, consumed by the scheduler."""
 
     __tablename__ = "schedules"
 
@@ -253,6 +394,10 @@ class ScheduleRecord(Base):
     cron: Mapped[str] = mapped_column(String(64), nullable=False)
     enabled: Mapped[bool] = mapped_column(nullable=False, server_default=text("true"))
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What to do with occurrences missed while the central was down (6.4):
+    # catch_up | skip | alert.
+    missed_policy: Mapped[str] = mapped_column(String(16), nullable=False,
+                                               server_default=text("'alert'"))
 
 
 class ActivityRecord(Base):

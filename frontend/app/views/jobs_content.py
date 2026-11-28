@@ -6,6 +6,7 @@ counts), then one column per job status holding job cards, refreshed every 5s.
 
 from __future__ import annotations
 
+import html
 import json
 
 from nicegui import app, ui
@@ -197,6 +198,10 @@ def content() -> None:
                                         ui.button(icon='info', on_click=lambda _, job=j:
                                                   _show_details(job)) \
                                             .props('flat dense round').tooltip(t('jobs.details'))
+                                        if j.get('has_log'):
+                                            ui.button(icon='receipt_long',
+                                                      on_click=lambda _, job=j: _show_log(job)) \
+                                                .props('flat dense round').tooltip(t('jobs.log_tip'))
 
                                         if status in ('queued', 'running'):
                                             async def _cancel(job_id: int = j['id']) -> None:
@@ -227,6 +232,34 @@ def content() -> None:
             with ui.column().classes('card w-full items-center gap-2 p-8 mt-2'):
                 ui.icon('inbox', size='2rem').classes('text-muted')
                 ui.label(t('jobs.empty')).classes('text-muted')
+
+    def _show_log(job: dict) -> None:
+        """Full SCRUBBED job log — admin + live elevation (8.3)."""
+        try:
+            with get_session() as api:
+                data = api.get(f"/jobs/{job['id']}/log")
+        except Exception as exc:
+            from components.elevation import handle_write_error
+            if handle_write_error(exc):
+                return
+            notify(str(getattr(exc, 'detail', exc)), type='negative')
+            return
+        with ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+                .style('min-width: 560px; max-width: 900px; max-height: 80vh;'):
+            with ui.row().classes('items-center gap-2'):
+                ui.icon('receipt_long', size='1.1rem').classes('text-muted')
+                ui.label(f"#{job['id']} — {t('jobs.log_title')}").classes('section-title')
+                if data.get('truncated'):
+                    with ui.element('span').classes('badge badge-warning'):
+                        ui.label(t('jobs.log_truncated'))
+            # job logs are arbitrary job output: escape before innerHTML (XSS rule)
+            ui.html('<pre style="margin:0;font-size:11px;overflow:auto;max-height:60vh;'
+                    'white-space:pre-wrap;">'
+                    + html.escape(data.get('log') or '') + '</pre>')
+            with ui.row().classes('w-full justify-end'):
+                ui.button(t('common.close'), on_click=dialog.close) \
+                    .classes('button button-secondary')
+        dialog.open()
 
     def _show_details(job: dict) -> None:
         """Everything about one job: what it does, its params and result."""

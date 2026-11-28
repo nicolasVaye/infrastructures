@@ -11,12 +11,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.db import SessionRecord, UserRecord, as_utc, get_session, utcnow
+from app.core.db import (SessionRecord, UserRecord, WorkerRecord, as_utc,
+                         get_session, utcnow)
 
 # -- password hashing (pbkdf2_sha256$iterations$salt$hash) ------------------
 
@@ -109,6 +110,43 @@ def decode_token(token: str, *, expected_kind: str = "access") -> dict:
     return payload
 
 
+# -- worker tokens (typ="worker") ----------------------------------------------
+#
+# Workers are identified API clients (TO_DO.jobs_scheduling, D5): they hold
+# an api_key (hashed at rest) + a CIDR allowlist, and receive a SHORT-LIVED
+# JWT (typ="worker", signed with jwt_secret — worker tokens are NOT job
+# tokens; the delivery endpoint additionally requires a job JWT signed with
+# the dedicated JOB_TOKEN_SECRET, so the two classes never mix).
+
+def create_worker_token(worker_id: int) -> tuple[str, int]:
+    """Mint a short-lived worker access token. Returns (token, ttl_seconds)."""
+    settings = get_settings()
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        seconds=settings.worker_token_ttl_seconds)
+    payload = {
+        "sub": str(worker_id),
+        "typ": "worker",
+        "jti": uuid.uuid4().hex,
+        "exp": int(expires_at.timestamp()),
+    }
+    token = jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+    return token, settings.worker_token_ttl_seconds
+
+
+def ip_allowed(ip: str, cidrs: list | None) -> bool:
+    """True when ``ip`` falls inside one of the worker's CIDR allowlist
+    entries. An empty/None allowlist means 'no restriction configured' —
+    the admin should always set one; the login endpoint still audits."""
+    if not cidrs:
+        return True
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in ipaddress.ip_network(c, strict=False) for c in cidrs)
+
+
 # -- FastAPI dependencies ------------------------------------------------------
 
 _bearer = HTTPBearer(auto_error=False)
@@ -176,10 +214,31 @@ async def require_elevated_admin(
     return user
 
 
+async def get_current_worker(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    request: Request,
+) -> WorkerRecord:
+    """Authenticate a WORKER: typ="worker" JWT + active worker record + the
+    caller's IP inside the worker's CIDR allowlist (checked at every
+    authenticated worker call, at minimum claim and credentials)."""
+    if credentials is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    payload = decode_token(credentials.credentials, expected_kind="worker")
+    worker = await session.get(WorkerRecord, int(payload["sub"]))
+    if worker is None or not worker.is_active:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Unknown or disabled worker")
+    if not ip_allowed(client_ip(request), worker.cidr_allowlist):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Source IP not in the worker's CIDR allowlist")
+    return worker
+
+
 CurrentUser = Annotated[UserRecord, Depends(get_current_user)]
 AdminUser = Annotated[UserRecord, Depends(require_admin)]
 ElevatedAdmin = Annotated[UserRecord, Depends(require_elevated_admin)]
 DbSession = Annotated[AsyncSession, Depends(get_session)]
+WorkerAuth = Annotated[WorkerRecord, Depends(get_current_worker)]
 
 
 async def get_session_id(

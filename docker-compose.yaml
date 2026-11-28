@@ -47,6 +47,15 @@ services:
       # Admin elevation (2FA) TTL in minutes (default 30) — set in .env.
       ELEVATION_TTL_MINUTES: ${ELEVATION_TTL_MINUTES:-30}
       ADMIN_2FA_REQUIRED: ${ADMIN_2FA_REQUIRED:-1}
+      # Dedicated signing key for JOB tokens (typ="job", one-shot credential
+      # delivery to workers). NEVER shares a key with human/worker tokens.
+      # The backend refuses to boot without a strong one (>= 32 chars).
+      JOB_TOKEN_SECRET: ${JOB_TOKEN_SECRET:-}
+      # Optional seed worker for the `local-worker` profile: when set, the
+      # bootstrap ensures a worker named SEED_WORKER_NAME exists with this
+      # api_key (only its hash is stored).
+      SEED_WORKER_NAME: ${SEED_WORKER_NAME:-local-worker}
+      SEED_WORKER_API_KEY: ${SEED_WORKER_API_KEY:-}
       CORS_ORIGINS: '["http://localhost:8080"]'
       # Public URL of the frontend as seen from the browser; the OIDC
       # redirect_uri is {base}/auth/oidc/callback
@@ -73,32 +82,37 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  worker:
-    # Same image as the backend; only the command differs. Scale freely:
-    # every replica claims jobs with FOR UPDATE SKIP LOCKED.
+  scheduler:
+    # CRON scheduler — a CENTRAL component (it keeps DB access and resolves
+    # git commits); scale it freely, leader election via advisory lock makes
+    # exactly one instance active. Execution workers are pure API clients
+    # (see the `local-worker` profile below) and hold NO DB credential (D5).
     build:
       context: .
       dockerfile: backend/Dockerfile
-    command: ["uv", "run", "python", "-m", "app.worker"]
+    command: ["uv", "run", "python", "-m", "app.scheduler"]
     environment:
       <<: *backend_env
-      SCHEDULER: "0"   # run the CRON scheduler on exactly one replica in production
     depends_on:
       postgres:
         condition: service_healthy
     restart: unless-stopped
 
-  scheduler:
-    # Dedicated single-instance CRON scheduler (enqueues jobs into the queue).
+  # Local dev / CI execution worker — pure API client of the backend, NO
+  # DATABASE_URL on purpose (D5). Enable with --profile local-worker.
+  # The api_key is created through the admin API (or seeded from
+  # SEED_WORKER_API_KEY, see backend bootstrap); it is shown ONCE.
+  local-worker:
+    profiles: ["local-worker"]
     build:
       context: .
-      dockerfile: backend/Dockerfile
-    command: ["uv", "run", "python", "-m", "app.worker"]
+      dockerfile: worker/Dockerfile
     environment:
-      <<: *backend_env
-      SCHEDULER: "1"
+      BACKEND_URL: http://backend:8000
+      WORKER_NAME: ${SEED_WORKER_NAME:-local-worker}
+      WORKER_API_KEY: ${SEED_WORKER_API_KEY:-}
     depends_on:
-      postgres:
+      backend:
         condition: service_healthy
     restart: unless-stopped
 

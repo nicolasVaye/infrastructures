@@ -37,10 +37,32 @@ class Settings(BaseSettings):
     # derived from jwt_secret (PBKDF2) — either way it NEVER lives in the
     # database, so a full DB dump cannot decrypt vault entries.
     vault_master_key: str = ""
+    # Dedicated signing key for JOB tokens (typ="job", delivered to workers
+    # at claim time). NEVER shares a key with human/worker tokens: a job
+    # token cannot be confused with (or forged from) any other token class.
+    # Same fail-fast policy as jwt_secret (see bootstrap.validate_runtime_secrets).
+    job_token_secret: str = ""
+
+    # Workers (TO_DO.jobs_scheduling): worker JWT TTL, heartbeat cadence,
+    # stale threshold and the job lease (D7).
+    worker_token_ttl_seconds: int = 15 * 60        # short-lived worker JWT
+    worker_heartbeat_interval_seconds: float = 30.0
+    worker_stale_seconds: int = 5 * 60              # silent worker => "disconnected"
+    job_lease_seconds: int = 5 * 60                # bail, refreshed by heartbeats
+    scheduler_interval_seconds: float = 30.0
+    scheduler_leader_lock_key: int = 918273646     # pg advisory lock key
+    # Job logs (chantier 8): capture cap and retention.
+    job_log_max_bytes: int = 10 * 1024 * 1024      # 10 Mo per job
+    job_log_retention_days: int = 30
 
     # Seed admin (first run only, must change password on first login)
     seed_admin_username: str = "admin"
     seed_admin_password: str = "admin"
+    # Optional seed worker for dev/CI (the `local-worker` compose profile):
+    # when set, bootstrap ensures a worker named seed_worker_name exists with
+    # this api_key (only its hash is stored). Unset = no seeded worker.
+    seed_worker_name: str = "local-worker"
+    seed_worker_api_key: str = ""
 
     # Reverse proxies allowed to set a trustworthy X-Forwarded-For (CIDRs).
     # Requests from outside these ranges are keyed by their TCP peer IP for

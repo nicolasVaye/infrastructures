@@ -356,6 +356,9 @@ from views import (
     idps_content,
     dcim_content,
     print_demo_content,
+    workers_content,
+    job_secrets_content,
+    job_sources_content,
 )
 import views.login_content  # noqa: F401  registers the /login route
 import views.oidc_callback_content  # noqa: F401  registers the /auth/oidc/callback route
@@ -680,6 +683,11 @@ def with_base_layout(route_handler):
         if 'sidebar-width' not in app.storage.user:
             app.storage.user['sidebar-width'] = 240
         ui.add_head_html(_SIDEBAR_SPLITTER_JS, shared=True)
+        # Page-wide drag cursor: during a native HTML5 drag the cursor icon
+        # comes from dropEffect (CSS cursor is ignored), so force
+        # 'move' + cancel dragover page-wide while a drag is active.
+        from views.dcim_assets import DRAG_CURSOR_JS
+        ui.add_head_html(DRAG_CURSOR_JS, shared=True)
 
         # Heartbeat so the backend knows this client is connected. It also
         # watches for session revocation (logout/kick in another tab) and
@@ -791,6 +799,9 @@ def root():
     '/settings'   : settings,
     '/account'    : account,
     '/jobs'       : jobs_list,
+    '/workers'    : workers_page,
+    '/job-secrets': job_secrets_page,
+    '/job-sources': job_sources_page,
     '/dcim'       : dcim_page,
     '/dcim/sites' : dcim_sites_page,
     '/dcim/racks' : dcim_racks_page,   # legacy URL -> redirects to /dcim/sites
@@ -871,6 +882,24 @@ def jobs_list():
     if _admin_guard():
         return
     _localized(jobs_content.content)
+
+
+def workers_page():
+    if _admin_guard():
+        return
+    _localized(workers_content.content)
+
+
+def job_secrets_page():
+    if _admin_guard():
+        return
+    _localized(job_secrets_content.content)
+
+
+def job_sources_page():
+    if _admin_guard():
+        return
+    _localized(job_sources_content.content)
 
 
 def dcim_page(page: str = 'overview'):

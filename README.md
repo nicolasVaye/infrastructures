@@ -6,24 +6,25 @@ exécute, planifie et ordonnance des actions asynchrones, et un **package partag
 duplication des modèles de sérialisation.
 
 ```
-┌─────────────┐   REST + JWT    ┌──────────────┐   SQL    ┌──────────┐
-│  Frontend    │ ──────────────► │  Backend API  │ ───────► │ Postgres │
-│  NiceGUI     │ ◄────────────── │  (répliques)  │          │ cluster  │
-└─────────────┘                 └──────┬───────┘          └──────────┘
-       ▲                                │ jobs (SELECT … FOR UPDATE SKIP LOCKED)
-       │                                ▼
-       │                        ┌──────────────┐
-       └── heartbeat / audit   │   Workers    │  ← scale horizontalement
-                                │ (+ scheduler)│
-                                └──────────────┘
+┌─────────────┐   REST + JWT    ┌──────────────────────────┐   SQL    ┌──────────┐
+│  Frontend    │ ──────────────► │  Backend API (répliques) │ ───────► │ Postgres │
+│  NiceGUI     │ ◄────────────── │  + scheduler CRON (leader│          │ cluster  │
+└─────────────┘   SSE           │   election, N standby)   │          └──────────┘
+                                └────────────┬─────────────┘
+                                     API + JWT │ (claim / result / heartbeat / credentials)
+                              ┌──────────────▼───────────────┐
+                              │  Workers (package worker/)   │  ← purs clients API, AUCUN
+                              │  api_key + CIDR, bail de job │  credential Postgres (D5)
+                              └──────────────────────────────┘
 ```
 
 ## Structure
 
 | Dossier | Rôle |
 |---|---|
-| `shared/` | **Source unique des modèles** : DTOs Pydantic v2 (sérialisation rapide, cœur en Rust), enums, client async (automatisations) et sync (frontend) |
-| `backend/` | API REST FastAPI (ORJSON), users/rôles, JWT access+refresh, suivi des sessions (« qui est connecté »), audit trail, file de jobs en base, worker + ordonnanceur CRON |
+| `shared/` | **Source unique des modèles** : DTOs Pydantic v2 (sérialisation rapide, cœur en Rust), enums, client async (automatisations) et sync (frontend), runtime job (context de credentials + scrubber de logs) |
+| `backend/` | API REST FastAPI (ORJSON), users/rôles, JWT access+refresh, suivi des sessions (« qui est connecté »), audit trail, file de jobs en base, **scheduler CRON** (composant central, accès DB), coffre de secrets de jobs, délivrance one-shot des credentials |
+| `worker/` | **Worker d'exécution installable** (`python -m app.worker`) : client API pur (aucun driver Postgres), identité propre (api_key + allowlist CIDR), fetch git du commit épinglé, exécution confinée, logs scrubés |
 | `frontend/` | NiceGUI (template frycodelab, quasiment intact) dont la couche services est réimplémentée **au-dessus de l'API REST** |
 
 ## Démarrage
@@ -38,8 +39,10 @@ cp .env.example .env
 #    JWT_SECRET (≥ 32 chars), STORAGE_SECRET, SEED_ADMIN_PASSWORD
 nano .env        # ou vim
 
-# 3. Build + démarrage (Postgres + backend + workers + frontend + scheduler)
+# 3. Build + démarrage (Postgres + backend + frontend + scheduler)
 make up          # = docker compose --profile keycloak up -d --build
+# Worker d'exécution local (profil optionnel, AUCUN accès Postgres) :
+docker compose --profile local-worker up -d --build local-worker
 
 # 4. Vérifier que tout est sain
 make ps          # tous les services doivent passer "healthy"
@@ -58,13 +61,17 @@ curl localhost:8000/health    # {"status":"ok","database":"ok"}
 ### Développement local sans Docker (uv)
 
 ```bash
-uv sync                                # dans shared/, backend/, frontend/ (installe shared en éditable)
-uv run uvicorn app.main:app --reload   # backend, http://localhost:8000
-uv run python -m app.worker            # worker(s)
+uv sync                                # dans shared/, backend/, frontend/, worker/ (installe shared en éditable)
+uv run uvicorn app.main:app --reload   # backend, http://localhost:8000   (depuis backend/)
+make dev-scheduler                     # scheduler CRON (composant central, accès DB)
+make dev-worker                        # worker d'exécution — client API PUR, sans credential DB
+                                       # (depuis worker/ : BACKEND_URL + WORKER_NAME + WORKER_API_KEY requis)
 BACKEND_URL=http://localhost:8000 uv run python main.py   # frontend (depuis frontend/app)
 ```
 
-Ou via le Makefile : `make dev-backend`, `make dev-worker`, `make dev-frontend`.
+Ou via le Makefile : `make dev-backend`, `make dev-worker`, `make dev-scheduler`, `make dev-frontend`.
+Le worker se déclare côté backend (page admin « Workers », clé API affichée une seule fois) puis
+lit `WORKER_API_KEY` dans son environnement — voir `docs/ops-deploy-workers.md`.
 
 Sans Docker, le backend retombe sur SQLite (`DATABASE_URL` non définie) — pratique pour débugger.
 Le backend refuse de démarrer avec un `JWT_SECRET` faible/par défaut : en local, exportez un
@@ -74,8 +81,10 @@ secret quelconque (≥ 32 caractères) ou `INSECURE_DEV=1` pour un bac à sable 
 
 L'architecture (stateless partout, DB unique) est conçue pour le scale-out. Le fichier
 `docker-stack.yaml` décrit la stack production : **Traefik** (TLS auto + sticky sessions
-pour les websockets NiceGUI) devant **2 frontends**, **3 backends**, **4 workers**,
-**1 scheduler**, **1 Postgres** épinglé sur un nœud dédié.
+pour les websockets NiceGUI) devant **2 frontends**, **3 backends**, **N workers**
+(image dédiée `infra-worker`, purs clients API), **N schedulers** (un seul actif :
+leader election par advisory lock Postgres, bascule automatique < 1 min),
+**1 Postgres** épinglé sur un nœud dédié.
 
 ```bash
 # 0. Prérequis : un cluster Swarm (docker swarm init sur le manager — un seul
@@ -107,12 +116,19 @@ make swarm-scale BACKEND=5 WORKER=8    # scale sans interruption
   même réplique. Pour partager les storages entre répliques, décommentez
   `NICEGUI_REDIS_URL` dans `.env` et ajoutez un service Redis.
 - Le **backend** se scale librement (stateless, JWT + sessions en base, séquence
-  d'événements SSE globale via Postgres). Le **scheduler** reste à 1 réplicas.
+  d'événements SSE globale via Postgres). Le **scheduler** scale en N réplicas mais
+  un seul est actif (advisory lock Postgres au boot de chaque tick : kill du leader →
+  un standby prend le relais, aucun job doublement enfilé). Les **workers** scalent
+  horizontalement sans état : ils réclament les jobs via `POST /jobs/claim`
+  (`SELECT … FOR UPDATE SKIP LOCKED` exécuté côté backend).
 - **Postgres** n'est pas un service scalable : 1 instance épinglée + sauvegardes,
-  ou une instance managée (`DATABASE_URL` pointe dessus).
-- TLS est terminé par Traefik (ACME). Le trafic inter-services reste HTTP sur le
-  réseau overlay — chiffrez l'overlay (`docker network create -d overlay --opt encrypted`)
-  ou posez du mTLS pour un déploiement multi-tenant sensible.
+  ou une instance managée (`DATABASE_URL` pointe dessus). Pour la HA données
+  (réplication synchrone + failover auto + PgBouncer), voir `docs/ops-ha-data.md`.
+- TLS est terminé par Traefik (ACME). Le trafic central ↔ workers doit être chiffré :
+  réseau overlay chiffré (`docker network create -d overlay --opt encrypted`) ou mTLS
+  avec un certificat client par worker — voir `docs/ops-mtls-workers.md`.
+- Filtrage egress des workers (API centrale + dépôts git + cibles légitimes des jobs
+  uniquement) : voir `docs/ops-egress-logs.md`.
 
 ## Authentification : une seule pour tous
 
@@ -139,9 +155,15 @@ Des sources d'authentification externes cohabitent avec les comptes locaux :
 
 - **Page « Submit job »** (`/jobs/new`) : type de job (ex. `demo.sleep`), paramètres JSON,
   priorité (0 = traité en premier) → `POST /jobs` (`202 Accepted`), exécution asynchrone par les workers.
-- **Page « Jobs »** (`/jobs`) : liste rafraîchie toutes les 5 s, filtres par état
+- **Page « Jobs »** (`/jobs`) : liste rafraîchie en temps réel (SSE), filtres par état
   (queued / running / succeeded / failed / cancelled) avec compteurs, annulation d'un job
-  en file ou en cours, résultat/erreur affichés.
+  en file ou en cours (révoque aussi le token de job — le worker apprend l'annulation au
+  prochain heartbeat, en pull), résultat/erreur affichés, **log complet scrubé** consultable
+  en admin (bouton sur chaque job ayant produit un log, élévation 2FA requise).
+- **Pages admin « Workers », « Job secrets », « Git sources »** : flotte des workers
+  (état online/déconnecté, bail des jobs), coffre de secrets de jobs + matrice des liaisons
+  type de job → secrets (le périmètre de délivrance), sources git par type de job
+  (commit épinglé au dispatch, clé de déploiement = secret de job).
 
 ### Sessions connectées, par utilisateur
 
@@ -175,12 +197,71 @@ Modifier un champ = une seule modification, les deux projets voient le changemen
 
 ## Jobs / actions
 
-- `POST /jobs` → 202 + job créé `queued` ; priorité, params JSON, `created_by`.
-- Les **workers** (`python -m app.worker`) réclament les jobs avec `FOR UPDATE SKIP LOCKED`
-  (n'importe combien de réplicas, un job exécuté une seule fois), exécution asynchrone via un registre
-  de handlers (`app/worker/__init__.py`, voir `demo.sleep`), annulation coopérative.
-- Le **scheduler** (une instance, `SCHEDULER=1`) enfile périodiquement les jobs issus de la table
-  `schedules` (CRON).
+- `POST /jobs` → 202 + job créé `queued` ; priorité, params JSON, `created_by`. Si le type de
+  job a une **source git**, le scheduler épingle le commit (`commit_hash` sur le job) au moment
+  du dispatch.
+- **Claim côté backend** : les workers appellent `POST /jobs/claim` — le
+  `SELECT … FOR UPDATE SKIP LOCKED` s'exécute **dans l'endpoint** (D5 : le worker n'a aucun
+  credential Postgres). La réponse embarque un **JWT de job** signé (`typ: "job"`, clé dédiée
+  `JOB_TOKEN_SECRET`) : `job_id`, `worker_id`, `secrets_scope`, `exp` (durée max du type de
+  job), `jti` unique anti-replay. Le bail du job (`lease_expires_at`, défaut 5 min) est posé au
+  claim et rafraîchi par chaque heartbeat.
+- Les **workers** (`worker/`, `python -m app.worker`) bouclent : login (`POST /auth/worker-login`,
+  api_key + IP dans l'allowlist CIDR) → claim → exécution → `POST /jobs/{id}/result` →
+  heartbeat toutes les 30 s (`POST /workers/heartbeat`, pull de l'annulation coopérative).
+  Les handlers in-process de référence (`demo.sleep`, `maintenance.cleanup_sessions`) restent
+  côté backend pour les types sans source git.
+- Le **scheduler** (`python -m app.scheduler`, composant central avec accès DB) enfile les jobs
+  des `schedules` (CRON) avec politique de rattrapage après panne (`missed_policy` =
+  `catch_up` / `skip` / `alert`, défaut `alert`), épingle les commits, balaie les baux expirés
+  (job `failed` raison `lease_expired` + alerte, **pas de re-queue automatique**) et les
+  workers silencieux.
+
+## Central d'exécution sécurisé (jobs scheduling)
+
+Voir `TO_DO.jobs_scheduling` (décisions D1–D12 actées) et `docs/` pour l'exploitation.
+Principe : **les secrets ne vivent plus sur les workers** — ils sont délivrés une seule fois,
+à un worker identifié, pour un job précis, et jamais persistés côté worker.
+
+```
+scheduler (leader) ──épingle commit──► job (commit_hash) ──► file Postgres ◄── claim ── worker
+                                                                    │                     │
+                              POST /jobs/{id}/credentials ◄── JWT de job (jti one-shot) ──┘
+                              → secrets du scope UNIQUEMENT, en mémoire, puis consommé
+```
+
+- **Coffre de secrets de job** (`job_secrets`, Fernet, `VAULT_MASTER_KEY`) : domaine séparé du
+  coffre personnel — **aucun endpoint ne retourne le clair à un humain** (P6 : on remplace, on ne
+  consulte pas). Liaison par **type de job** (`job_secret_links`) = périmètre de délivrance (D2).
+- **Délivrance** (`POST /jobs/{id}/credentials`) : JWT de job obligatoire (un token worker ne
+  suffit pas), `job_id` du token = URL (cross-job → 403 + audit), jti actif/non consommé,
+  IP dans le CIDR du worker, tenant cohérent. Une seule réponse avec tout le scope, puis jti
+  consommé (`redelivery_window` = 0 par défaut, D3). Toute délivrance est auditée
+  (`secret_delivered`), tout refus aussi (`secret_delivery_denied`). Le scope `system:scheduler`
+  (credential git du scheduler) est **refusé** aux workers.
+- **Sources git** (`job_sources`) : le worker fetch **par SHA uniquement** (jamais la branche
+  mobile), vérifie hash fetché == hash épinglé (sinon abandon + audit `source_mismatch`),
+  exige un **lockfile complet** (`requirements.txt` épinglé `==` ou `uv.lock` — job sans
+  lockfile refusé, D9), installe dans un venv jetable, exécute confiné (rlimits, wall-clock
+  borné par l'`exp` du JWT de job — l'horloge du central fait foi, P3), puis détruit tout.
+  La deploy key transite par la délivrance one-shot : **rien de persistant sur le disque du
+  worker**.
+- **Logs** : stdout/stderr capturés en mémoire (cap 10 Mo, troncature explicite), **scrubbés en
+  bloc** à la fin (substitution exacte de chaque valeur de secret du scope →
+  `[REDACTED:nom]`, puis patterns génériques `password=`, `Bearer `, clés PEM, URLs
+  `user:pass@`…), persistés nettoyés dans Postgres (`job_logs`, rétention 30 j, purge par la
+  maintenance nocturne). Chaque match génère un audit `log_redacted`. Le résultat/erreur persisté
+  en base passe par le même scrub. **Convention** : les scripts de job ne loggent jamais de
+  credentials (voir `docs/ops-egress-logs.md`).
+- **Alertes** : module `app/notifications` (D11) — une alerte = événement SSE + ligne d'audit
+  + page « Workers » ; canaux extensibles (ajout d'un canal = une classe).
+- **Modes dégradés** (testés, cf. `docs/ops-ha-data.md`) : job en cours pendant une panne du
+  central → il se termine et remonte son résultat au retour (aucun appel runtime bloquant, P5) ;
+  jobs en file → préservés dans Postgres, politique `missed_policy` au redémarrage. Tier 0
+  (exceptions explicites, secrets scellés localement systemd-creds/TPM2) : `docs/ops-tier0.md`.
+- **RTO** : kill du scheduler actif → bascule < 1 min sans doublon ; panne totale du central →
+  les jobs en file reprennent au retour selon `missed_policy`, les jobs en cours se terminent
+  chez les workers. Mesures à consigner : voir `docs/ops-ha-data.md`.
 
 ## Sécurité
 
@@ -212,8 +293,23 @@ Ce que la plateforme implémente aujourd'hui :
 - **JWT** : access 30 min / refresh 12 h. **Rotation des refresh tokens** avec détection de
   réutilisation : chaque refresh n'invalide plus seulement l'ancien token — un rejein d'un token
   déjà consommé révoque immédiatement toute la session (audit `refresh_reused`, kick SSE).
-- **Secrets** : refus de démarrer avec un `JWT_SECRET` faible/par défaut (< 32 caractères ou
-  valeur connue). Opt-out local uniquement via `INSECURE_DEV=1`.
+- **Secrets** : refus de démarrer avec un `JWT_SECRET` **ou un `JOB_TOKEN_SECRET`**
+  faible/par défaut (< 32 caractères ou valeur connue) — les JWT de job sont signés par une clé
+  **dédiée**, distincte des tokens humains/worker (confusion de typologie impossible).
+  Opt-out local uniquement via `INSECURE_DEV=1`.
+- **Workers** : identité propre — api_key hashée en PBKDF2 (affichée une seule fois à la
+  création, jamais ré-affichable), login `POST /auth/worker-login` vérifiant **l'IP source
+  contre l'allowlist CIDR** du worker (ré-vérifiée au claim et à la délivrance des secrets),
+  rate-limit audit-backed comme le login humain, JWT worker court (15 min, `typ: "worker"`).
+  Le worker n'a **aucun credential Postgres** (D5) : claim/résultat/heartbeat/credentials passent
+  tous par l'API authentifiée. Bail des jobs (`lease_expires_at`) rafraîchi au heartbeat ;
+  expiration → job `failed` (`lease_expired`) + alerte, sans re-queue.
+- **Délivrance one-shot des secrets de job** : JWT de job (`typ: "job"`, `JOB_TOKEN_SECRET`,
+  `jti` anti-replay en base) ; cross-job → 403 + audit ; rejeu du jti → refus ; annulation du
+  job ou révocation du worker → jti révoqué. Les logs/résultats de job sont **scrubbés**
+  (valeurs exactes du scope → `[REDACTED:…]`, audit `log_redacted` à chaque match) avant
+  persistance — le brut n'existe qu'en mémoire du worker. **Convention scripts** :
+  jamais de credentials dans les logs des scripts de job — `docs/job-script-conventions.md`.
 - **Session navigateur** : cookie signé httpOnly SameSite=Lax ; le timeout d'inactivité (30 min)
   est alimenté par le heartbeat (une SPA n'émet pas de requêtes HTTP) ; cap absolu 12 h.
 - **Sessions backend** : heartbeat toutes les 15 s, « connecté » = heartbeat < 3 min ; les
@@ -239,10 +335,12 @@ Reste volontairement non couvert (voir plus bas « ce qu'il reste à faire ») :
 
 ## Ce qu'il reste à faire (volontairement hors squelette)
 
-- isolation multi-clients (tenant/organisation) — prochaine étape planifiée ;
-- load-balancer / k8s (HPA), PgBouncer devant Postgres ;
+- isolation multi-clients (tenant/organisation) — prochaine étape planifiée (les nouvelles
+  tables workers/secrets/sources embarquent déjà `tenant_id` nullable, D6) ;
+- load-balancer / k8s (HPA) ; PgBouncer + réplication Postgres documentés dans `docs/ops-ha-data.md` ;
 - CSP sur le reverse-proxy de production (voir ci-dessus) ;
-- réseau inter-services chiffré pour le scale-out multi-hôtes (voir ci-dessus).
+- réseau inter-services chiffré pour le scale-out multi-hôtes (voir ci-dessus et
+  `docs/ops-mtls-workers.md`).
 
 ## Ce qui est désormais couvert
 
@@ -304,23 +402,41 @@ Chaque scénario crée ses propres données (`zz-*`) via l'API et les nettoie : 
 est rejouable sur une base vivante. Prérequis : 2FA désactivée sur le compte admin
 (`test_2fa.py` l'active et la désactive lui-même).
 
-### CI (Gitea Actions)
+### CI (Gitea Actions + GitHub Actions)
 
 Le workflow `.gitea/workflows/ci.yml` joue deux jobs à chaque push/PR :
-`quality` (compileall + i18n + ruff + pytest, sans Docker) et `e2e`
-(stack compose sans Keycloak + Playwright chromium + suite **smoke**).
-La suite **complète** se déclenche à la demande : onglet Actions du dépôt
-Gitea → *Run workflow* → input `full=true` (nécessite un act_runner avec
-Docker/compose et un réseau partagé avec la stack qu'il démarre —
-prérequis détaillés en tête du workflow).
+`quality` (compileall + i18n + ruff + pytest backend **et** worker, sans
+Docker) et `e2e` (stack compose sans Keycloak + Playwright chromium +
+suite E2E **complète**). Le workflow `.github/workflows/ci.yml` joue le
+même gate `quality` côté GitHub.
+
+**Politique « tout exécuter, aucun arrêt à la première erreur** :
+dans le job `quality`, chaque étape a `continue-on-error: true` et un `id`,
+et une étape finale « verdict » (`if: always()`) échoue le job si au moins
+une étape a échoué (`steps.<id>.outcome == 'failure'`) — un ruff rouge
+n'empêche plus de voir le résultat des tests. Côté E2E, `make test-e2e`
+aréecute **tous** les scénarios Playwright (boucle agrégée : chaque
+scénario est indépendant et se nettoie) et ne rend la main qu'à la fin en
+listant les scénarios en échec ; idem pour `make check` localement (tous
+les gates tournent, verdict final).
 
 Optionnel : `make install-hooks` installe un hook git `pre-push` qui joue
 `make check` avant chaque push (contournable par `git push --no-verify`).
 
 Couverture des tests backend (`backend/tests/`) : flux login/jobs/sessions, IdP OIDC,
-worker, **fail-fast secrets**, **rotation refresh + détection de rejeu**, **rate-limit
-login (429)**, **SSE (seq, ring buffer, replay Last-Event-ID, _resync)**, **avatars
-hors payloads + pagination /users**, **/health avec vérification DB**.
+**workers (login api_key+CIDR, 429, claim/résultat/heartbeat over API, bail de job,
+révocation)**, **coffre de secrets de job (chiffrement au repos, CRUD admin, matrice de
+liaisons, jamais de clair exposé)**, **délivrance one-shot (cross-job 403, anti-replay jti,
+fenêtre de redélivrance, révocation à l'annulation, scrub des secrets dans résultat/erreur)**,
+**logs de jobs (scrub exact + patterns, troncature, droits admin+2FA, audit log_redacted)**,
+**scheduler (leader election, missed_policy, épinglage de commit, balayage des baux)**,
+**fail-fast secrets** (JWT_SECRET **et** JOB_TOKEN_SECRET), **rotation refresh + détection de
+rejeu**, **rate-limit login (429)**, **SSE (seq, ring buffer, replay Last-Event-ID, _resync)**,
+**avatars hors payloads + pagination /users**, **/health avec vérification DB**.
+Le package `worker/` a sa propre suite (`make test-worker`, `worker/tests/`) : boucle client API
+(mock httpx), fetch git du SHA épinglé + mismatch, lockfile, exécution confinée, scrub.
+Scénario E2E `scripts/e2e/test_job_secrets.py` : création secret + liaison via l'API, job démo,
+vérification de l'audit `secret_delivered` et de l'absence de clair dans l'UI.
 
 Les tests tournent sur SQLite in-process (`INSECURE_DEV=1`) : rapides, sans service
 externe. Les chemins spécifiques Postgres (LISTEN/NOTIFY, séquence globale) se valident

@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from shared.enums import JobStatus
+from shared.enums import JobStatus, MissedPolicy
 
 
 class JobCreate(BaseModel):
@@ -33,6 +33,14 @@ class JobOut(BaseModel):
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None
+    # Jobs scheduling (TO_DO.jobs_scheduling): which worker claimed the job,
+    # the pinned git commit (D8), the lease (D7) and the job-token jti (D3).
+    tenant_id: int | None = None
+    worker_id: int | None = None
+    commit_hash: str | None = None
+    lease_expires_at: datetime | None = None
+    job_token_jti: str | None = None
+    has_log: bool = False
 
 
 class JobStatusOut(BaseModel):
@@ -50,6 +58,8 @@ class ScheduleCreate(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     cron: str = Field(examples=["*/5 * * * *"])
     enabled: bool = True
+    # What to do with occurrences missed while the central was down (6.4).
+    missed_policy: MissedPolicy = MissedPolicy.ALERT
 
 
 class ScheduleUpdate(BaseModel):
@@ -58,6 +68,7 @@ class ScheduleUpdate(BaseModel):
     params: dict[str, Any] | None = None
     cron: str | None = None
     enabled: bool | None = None
+    missed_policy: MissedPolicy | None = None
 
 
 class ScheduleOut(BaseModel):
@@ -69,3 +80,4 @@ class ScheduleOut(BaseModel):
     cron: str
     enabled: bool
     last_run_at: datetime | None = None
+    missed_policy: MissedPolicy = MissedPolicy.ALERT

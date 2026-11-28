@@ -4,10 +4,19 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
+
+# POLITIQUE « tout exécuter » : aucun arrêt à la première erreur.
+# Chaque étape de vérification a continue-on-error: true et un id ; une
+# étape finale "verdict" (if: always()) échoue le job si AU MOINS une
+# étape a échoué (steps.<id>.outcome == 'failure'). Un ruff rouge n'empêche
+# donc plus de voir le résultat des tests, et inversement.
+# (Le job e2e complet vit dans .gitea/workflows/ci.yml — runner self-hosted
+# avec Docker ; ici on joue le gate qualité, identique à Gitea.)
 
 jobs:
   quality:
-    name: Lint + compile + i18n + tests
+    name: Lint + compile + i18n + tests (all steps run, verdict at the end)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -18,23 +27,61 @@ jobs:
         run: uv python install 3.12
 
       - name: Byte-compile every package (syntax gate)
-        run: python -m compileall -q backend/app frontend/app shared/src
+        id: compile
+        continue-on-error: true
+        run: python -m compileall -q backend/app frontend/app shared/src worker/app
 
       - name: i18n completeness check (en/de/fr, no duplicates)
+        id: i18n
+        continue-on-error: true
         run: python scripts/check_i18n.py
 
       - name: Install backend + dev dependencies
+        id: install-backend
+        continue-on-error: true
         working-directory: backend
         run: uv sync --extra dev
 
-      - name: Ruff (backend)
+      - name: Install worker package + dev dependencies
+        id: install-worker
+        continue-on-error: true
+        working-directory: worker
+        run: uv sync --extra dev
+
+      - name: Ruff (backend + worker)
+        id: ruff
+        continue-on-error: true
+        # Pinned: a new major could widen the default rule set again and
+        # turn the gate red overnight (0.17 did). Bump deliberately.
         uses: astral-sh/ruff-action@v3
         with:
-          args: check backend
+          args: check backend worker
+          version: 0.17.3
 
-      - name: Backend tests (SQLite, in-process)
+      - name: Backend tests (SQLite, in-process — whole suite, no -x)
+        id: test-backend
+        continue-on-error: true
         working-directory: backend
         run: uv run pytest -q
         env:
           INSECURE_DEV: "1"
           JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
+
+      - name: Worker package tests (API client, mocked transport — whole suite)
+        id: test-worker
+        continue-on-error: true
+        working-directory: worker
+        run: uv run pytest -q
+        env:
+          INSECURE_DEV: "1"
+          JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
+
+      - name: Verdict — fail the job if ANY step above failed
+        if: always()
+        run: |
+          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }}"
+          echo "step outcomes: $outcomes"
+          case "$outcomes" in
+            *failure*|*cancelled*) echo "==> QUALITY GATE: FAILED"; exit 1 ;;
+          esac
+          echo "==> QUALITY GATE: PASSED (all steps)"

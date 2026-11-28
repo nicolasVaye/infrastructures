@@ -1766,6 +1766,71 @@ LOOSE_ZONE_TINT = 'rgba(245,158,11,.10)'
 # green, the other-stocks-of-the-site card = site-row blue (v7.65).
 STOCK_SEL_TINT = 'rgba(34,197,94,.18)'
 SITE_SEL_TINT = 'rgba(59,130,246,.20)'
+
+# Page-wide drag CURSOR (v8.x): during a NATIVE HTML5 drag the browser
+# IGNORES the CSS `cursor` property — the pointer icon is driven by
+# dataTransfer.dropEffect and only sticks when the dragover event is
+# CANCELED (preventDefault). Without the global preventDefault below, the
+# cursor stays the "no-drop" sign outside the real targets and nothing
+# shows that a drag is in progress (the body.dcim-dragging grabbing rule
+# in sites.py is dead code during a native drag). This handler cancels
+# EVERY dragover while a drag is active and forces dropEffect='move', so
+# the whole page shows the move-drag cursor for the entire gesture; the
+# capture 'drop' handler cancels drops landing outside the real targets
+# (silent no-op, no default navigation). setData at dragstart is
+# REQUIRED for Firefox to start the drag at all. Guarded once per
+# browser page; every HTML5 drag in the app is one of ours (all are
+# moves), so treating any dragstart as ours is safe. Injected once per
+# page via main.py (add_head_html shared=True).
+DRAG_CURSOR_JS = '''<script>
+if (!window.__dcimDragCursor) {
+  window.__dcimDragCursor = true;
+  window.__dcimDragOn = false;
+  document.addEventListener('dragstart', e => {
+    window.__dcimDragOn = true;
+    if (!e.dataTransfer) return;
+    try {
+      e.dataTransfer.setData('text/plain', 'dcim-drag');
+      e.dataTransfer.effectAllowed = 'move';
+      // Custom drag GHOST: a small chip with the dragged label follows the
+      // cursor. On Linux the platform 'move' drag cursor is often a plain
+      // arrow, so the ghost is what unmistakably symbolizes the ongoing
+      // drag. data-dcim-ghost lets e2e assert it; removed on next tick
+      // (setDragImage snapshots the element synchronously).
+      const src = e.target.closest
+        ? e.target.closest('[draggable="true"]') : null;
+      const label = src
+        ? (src.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 48)
+        : 'drag';
+      const ghost = document.createElement('div');
+      ghost.setAttribute('data-dcim-ghost', '1');
+      ghost.textContent = label;
+      ghost.style.cssText = 'position:fixed;top:-1000px;left:-1000px;'
+        + 'padding:4px 10px;background:var(--surface,#fff);'
+        + 'color:var(--fg,#111);border:1px solid var(--border,#ccc);'
+        + 'border-radius:6px;font:12px sans-serif;box-shadow:0 2px 8px rgba(0,0,0,.25);'
+        + 'z-index:99999;pointer-events:none;white-space:nowrap;';
+      document.body.appendChild(ghost);
+      try { e.dataTransfer.setDragImage(ghost, 12, 12); } catch (_) {}
+      setTimeout(() => ghost.remove(), 50);
+    } catch (_) {}
+  }, true);
+  document.addEventListener('dragover', e => {
+    if (!window.__dcimDragOn) return;
+    e.preventDefault();  // dropEffect only sticks on a CANCELED dragover
+    if (e.dataTransfer) {
+      try { e.dataTransfer.dropEffect = 'move'; } catch (_) {}
+    }
+  }, true);
+  document.addEventListener('drop', e => {
+    if (!window.__dcimDragOn) return;
+    e.preventDefault();  // drop outside any target = silent no-op
+  }, true);
+  document.addEventListener('dragend', () => {
+    window.__dcimDragOn = false;
+  }, true);
+}
+</script>'''
 # Globe glyph for the site label, in the site color (the pin variant
 # _SITE_PIN stays blue for the legacy 'site' pin icon).
 _SITE_GLOBE_VIOLET = _SITE_PIN.replace('#3b82f6', KIND_COLOR['site'])

@@ -27,7 +27,8 @@ from shared.enums import AuditAction, AuthProvider, UserRole
 from shared.models import (ElevationStatus, Heartbeat, LoginRequest,
                            OIDCAuthorizeOut, OIDCCallbackIn,
                            PublicProviderOut, TokenPair, TwoFACode,
-                           TwoFASetupOut, UserOut)
+                           TwoFASetupOut, UserOut, WorkerLoginRequest,
+                           WorkerTokenOut)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -40,12 +41,14 @@ _LOGIN_WINDOW_SECONDS = 900   # 15 min sliding window
 _LOGIN_MAX_FAILURES = 10       # per IP OR per username, then locked out
 
 
-async def _recent_login_failures(session, *, ip: str, username: str) -> int:
-    """Failed logins from this IP or for this username within the window."""
+async def _recent_login_failures(session, *, ip: str, username: str,
+                                 action: AuditAction = AuditAction.LOGIN_FAILED) -> int:
+    """Failed logins from this IP or for this username within the window.
+    The same audit-backed counter guards worker logins (WORKER_LOGIN_FAILED)."""
     cutoff = utcnow() - timedelta(seconds=_LOGIN_WINDOW_SECONDS)
     return (await session.execute(
         select(func.count()).select_from(AuditLogRecord).where(
-            AuditLogRecord.action == AuditAction.LOGIN_FAILED.value,
+            AuditLogRecord.action == action.value,
             AuditLogRecord.created_at >= cutoff,
             or_(AuditLogRecord.ip == ip,
                 AuditLogRecord.username == username),
@@ -510,3 +513,62 @@ async def elevation_state(user: CurrentUser, sid: SessionId,
     """Poll target for the UI gauge: enabled / elevated / remaining time."""
     record = await session.get(SessionRecord, sid)
     return _elevation(user, record)
+
+
+# -- Worker login (TO_DO.jobs_scheduling, chantier 1.2) ------------------------
+#
+# A worker authenticates with its NAME + api_key (shown once at creation,
+# only the sha256 hash is stored) AND its source IP must fall inside its
+# CIDR allowlist. Same audit-backed brute-force guard as human logins.
+# The issued JWT is typ="worker", short-lived (worker_token_ttl_seconds).
+
+@router.post("/worker-login", response_model=WorkerTokenOut)
+async def worker_login(body: WorkerLoginRequest, request: Request,
+                       session: DbSession) -> WorkerTokenOut:
+    """Authenticate a worker and return a short-lived worker JWT."""
+    import hmac
+    from app.core.db import WorkerRecord
+    from app.core.security import create_worker_token, ip_allowed, token_hash
+
+    name = body.name.strip()
+    ip = client_ip(request)
+
+    if await _recent_login_failures(session, ip=ip, username=name,
+                                    action=AuditAction.WORKER_LOGIN_FAILED) \
+            >= _LOGIN_MAX_FAILURES:
+        burn_password_time(body.api_key)
+        logger.warning("Worker login refused (rate limited): name=%r ip=%s", name, ip)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                            "Too many failed attempts. Try again later.")
+
+    worker = (await session.scalars(
+        select(WorkerRecord).where(WorkerRecord.name == name)
+    )).first()
+
+    if worker is None or not hmac.compare_digest(
+            token_hash(body.api_key), worker.api_key_hash):
+        burn_password_time(body.api_key)
+        await record(session, AuditAction.WORKER_LOGIN_FAILED, username=name, ip=ip)
+        await session.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid worker credentials")
+
+    if not worker.is_active:
+        await record(session, AuditAction.WORKER_LOGIN_FAILED, username=name,
+                     details="worker disabled", ip=ip)
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Worker disabled")
+
+    if not ip_allowed(ip, worker.cidr_allowlist):
+        await record(session, AuditAction.WORKER_LOGIN_FAILED, username=name,
+                     details=f"ip {ip} outside CIDR allowlist", ip=ip)
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Source IP not allowed for this worker")
+
+    worker.last_seen_at = utcnow()
+    token, ttl = create_worker_token(worker.id)
+    await record(session, AuditAction.WORKER_LOGIN, username=name, ip=ip,
+                 target=f"worker#{worker.id}")
+    await notify_event(session, "workers_changed")
+    await session.commit()
+    return WorkerTokenOut(access_token=token, expires_in=ttl, worker_id=worker.id)

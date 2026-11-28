@@ -1,0 +1,635 @@
+# TO_DO — Jobs Scheduling : workers, auth, coffre de job, délivrance, git, HA
+
+Document de cadrage pour l'évolution de la plateforme « infrastructures » vers un
+central d'exécution sécurisé (scheduling + workers + courtage de credentials).
+Destiné à être exécuté par un agent IA : chaque chantier est indépendant dans la
+mesure du possible, ordonné par dépendances, avec un « pourquoi / comment /
+critères d'acceptation » par sous-tâche.
+
+IMPORTANT POUR L'AGENT : toutes les décisions de conception (D1 à D12,
+section en fin de document) sont ACTÉES par le propriétaire. Exécuter les
+chantiers tels quels, sans re-ouvrir ces choix et sans solliciter de
+validation humaine à leur sujet. Le seul point d'arrêt autorisé est un
+critère d'acceptation non atteignable ou une contradiction avec les
+conventions existantes du repo.
+
+---
+
+## 0. CONTEXTE ET OBJECTIF
+
+### 0.1 Problème de départ
+Des serveurs Linux exécutent des scripts automatisés (cron) qui contiennent ou
+lisent des credentials en clair. Un attaquant obtenant root sur l'un de ces
+serveurs lit tout. Il est impossible de protéger un secret contre un attaquant
+qui contrôle la machine qui le lit.
+
+### 0.2 Stratégie retenue
+Non pas « cacher » les secrets, mais réduire le rayon d'explosion :
+- les secrets ne vivent plus sur les workers, mais dans un coffre central ;
+- ils sont délivrés uniquement pendant l'exécution du job concerné, en mémoire ;
+- les accès sont bornés par identité (worker) et par périmètre (job) ;
+- tout est audité et révocable rapidement.
+
+### 0.3 Architecture cible (schéma de principe)
+```
+                    ┌────────────────────────────────────────────┐
+ Humains ──HTTPS──► │ CENTRAL (cluster)                          │
+                    │  Frontend NiceGUI ◄──► Backend FastAPI xN  │
+                    │  Schedulers xN (leader election advisory)   │
+                    │  Coffre job_secrets (Fernet, clé env)      │
+                    │  PostgreSQL cluster (jobs, schedules,      │
+                    │    sessions, audit, workers)               │
+                    └───────────────┬────────────────────────────┘
+                                    │ login worker (api_key + CIDR)
+                                    │ POST /jobs/{id}/credentials (JWT job)
+                    ┌───────────────▼───────────────┐
+                    │ WORKERS (pool élastique)      │
+                    │  - identité propre            │
+                    │  - fetch git commit épinglé   │
+                    │  - secrets en mémoire only    │
+                    │  - exécution confinée         │
+                    └───────────────┬───────────────┘
+                                    ▼
+                          Cibles (API, serveurs, DB...)
+```
+
+Flux d'un job :
+1. Scheduler (leader) enfile le job et épingle le commit git des sources.
+2. Worker (identifié par api_key + CIDR) réclame un job via la file
+   (SELECT ... FOR UPDATE SKIP LOCKED).
+3. Backend attache au job un JWT de job signé : job_id, worker_id,
+   secrets_scope, exp (durée max du job), jti unique.
+4. Worker fetch les sources git (deploy key = secret de job, lecture du
+   commit épinglé uniquement, abandon si mismatch).
+5. Worker appelle POST /jobs/{id}/credentials avec le JWT de job, reçoit
+   UNE FOIS les secrets du scope, en mémoire.
+6. Worker exécute, purge secrets et tokens, remonte le résultat.
+
+### 0.4 Principes non négociables (à respecter par l'agent)
+- P1 : aucun secret de job ne transite en base non chiffrée, en log, en
+  argument de commande visible dans `ps`, ni dans un fichier persistant du
+  worker.
+- P2 : un JWT de job ne permet d'obtenir QUE les secrets du scope du job.
+  Cross-job = 403 + audit.
+- P3 : l'horloge qui compte est celle du central (claims exp/jti), jamais
+  celle du worker.
+- P4 : toute délivrance de secret est auditée ; rejouer un jti est impossible.
+- P5 : un job déjà lancé doit pouvoir se terminer sans rappeler le central
+  (sauf les demandes de secrets, faites une seule fois au début).
+- P6 : le coffre de job n'affiche JAMAIS de plaintext à un humain via l'API
+  admin (contrairement au coffre personnel existant). Un secret de job se
+  remplace, il ne se consulte pas.
+- P7 : suivre les conventions existantes du repo : DTOs dans
+  shared/src/shared/models (source unique), migrations Alembic versionnées
+  (advisory lock au boot), audit trail existant, tests pytest SQLite
+  (INSECURE_DEV=1), `make check` / `make gate` verts avant chaque commit.
+
+### 0.5 Conventions de nommage suggérées
+- Tables : `workers`, `worker_heartbeats`, `job_secrets`, `job_secret_links`,
+  `job_sources`, et colonnes ajoutées à `jobs` (commit_hash, worker_id,
+  job_token_jti).
+- Événements d'audit : `worker_login`, `worker_login_failed`,
+  `worker_heartbeat_stale`, `secret_delivered`, `secret_delivery_denied`,
+  `source_mismatch`, `job_token_revoked`.
+- Claims JWT de job : `typ: "job"`, `job_id`, `worker_id`, `job_type`,
+  `tenant_id` (nullable, D6), `secrets_scope` (liste d'ids), `exp`, `jti`.
+
+---
+
+## ORDRE DE RÉALISATION ET DÉPENDANCES
+
+- Chantier 1 (identité workers) et Chantier 2 (coffre de job) : indépendants,
+  peuvent avancer en parallèle. Tout le reste en dépend.
+- Chantier 3 (délivrance) : nécessite 1 + 2. C'est le cœur de la valeur.
+- Chantier 4 (git) : nécessite 3 (la deploy key est un secret de job).
+- Chantiers 5 et 6 : à mener en continu, au fil des chantiers.
+- Chantier 8 (logs) : peut démarrer dès le chantier 3 terminé (il dépend
+  des secrets de job pour le scrub) ; à livrer avant la mise en production.
+- Chantier 7 : à chaque étape, pas à la fin (pratique existante du repo).
+
+---
+
+## CHANTIER 1 — Identité des workers
+
+POURQUOI : aujourd'hui les workers accèdent à la file en base sans identité
+propre. Le central ne peut ni authentifier un worker, ni le distinguer, ni le
+lier à un job. C'est le prérequis de toute la délivrance scoped.
+
+### 1.0 Refactor : workers clients de l'API, sans accès base (D5)
+- Réécrire la boucle worker (`worker_loop`, `claim_next_jobs`) comme client
+  de l'API authentifiée : le claim devient `POST /jobs/claim` côté backend
+  (le `SELECT ... FOR UPDATE SKIP LOCKED` RESTE, mais s'exécute côté
+  backend, dans ce endpoint), la remontée de résultat devient
+  `POST /jobs/{id}/result`, le heartbeat `POST /workers/heartbeat`.
+- Le worker ne détient AUCUN credential Postgres. Le scheduler, lui, reste
+  un composant du cluster central et garde son accès DB.
+- Le registre de handlers (`@register`, signature `handler(job, params)`)
+  est conservé tel quel : c'est le point d'extension des chantiers 3/4/8.
+COMMENT : déplacer la logique de claim de `app/worker/__init__.py` dans un
+endpoint backend ; le worker boucle sur (login -> claim -> exécuter ->
+remonter). Conserver `demo.sleep` et `maintenance.cleanup_sessions` comme
+handlers de référence, en adaptant ce dernier au fait qu'il tourne près de
+la base (le garder côté backend OU le réécrire sans accès DB direct).
+ACCEPTATION : un worker lancé sans credential Postgres fonctionne de bout
+en bout (claim, exécution demo.sleep, remontée de résultat) ; l'ancien
+chemin d'accès DB du worker n'existe plus dans le code d'exécution.
+
+### 1.1 Modèle de données
+- Migration Alembic : table `workers`
+  (id, tenant_id nullable, name, label, cidr_allowlist [text/json],
+   api_key_hash, is_active, created_at, last_seen_at).
+- L'api_key n'est JAMAIS stockée en clair : hash PBKDF2 comme les users.
+- À la création d'un worker par un admin : génération aléatoire, affichage
+  UNE SEULE fois (même pattern que les mots de passe seed), puis hash en base.
+COMMENT : reprendre la mécanique existante de génération/hash de secrets
+d'admin ; migration versionnée ; DTO `WorkerOut` dans shared (sans api_key,
+sans hash).
+ACCEPTATION : migration appliquée au boot ; créer un worker via l'API admin
+renvoie l'api_key une fois ; un GET /workers ne l'expose jamais.
+
+### 1.2 Authentification worker
+- Endpoint `POST /auth/worker-login` : vérifie api_key + IP source présente
+  dans `cidr_allowlist` (équivalent du bind_secret_id Vault).
+- Émet un JWT access worker : claims `sub` = worker_id, `typ: "worker"`,
+  TTL court (configurable, défaut 15 min).
+- Réutiliser le rate-limiting audit-backed existant : 429 après N échecs,
+  compté par IP ou par worker name. Audit : `worker_login`,
+  `worker_login_failed`.
+- Le CIDR est vérifié au login ET à chaque appel authentifié important
+  (au minimum : la réclamation de job et la demande de credentials).
+COMMENT : s'inspirer du endpoint login existant ; réutiliser X-Forwarded-For
+honoré derrière proxies de confiance (TRUSTED_PROXIES) pour l'IP.
+ACCEPTATION : login OK depuis une IP autorisée ; refusé depuis une IP hors
+liste (audit) ; 429 après échecs répétés ; JWT worker accepté par l'API.
+
+### 1.3 Heartbeat worker
+- Le worker envoie un heartbeat toutes les 30 s quand il tourne (meilleur
+  effort, non bloquant : un central KO ne casse pas l'exécution, cf. P5).
+- Un worker silencieux > seuil (défaut 5 min) est listé « déconnecté » côté
+  admin ; audit `worker_heartbeat_stale`.
+- Un job en cours chez un worker mort peut être marqué pour réassignation
+  manuelle (ne pas faire d'auto-réassignation tant que la sémantique
+  d'idempotence des jobs n'est pas tranchée — voir DÉCISIONS ACTÉES, D1).
+- BAIL DE JOB (D7) : colonne `lease_expires_at` sur `jobs`, posée au claim
+  (défaut 5 min) et rafraîchie par chaque heartbeat du worker qui exécute
+  le job. Un tick du scheduler (ou du backend) fait passer en `failed`
+  (raison `lease_expired`) tout job RUNNING dont le bail a expiré, avec
+  notification/alerte (via le module de notification, D11). Pas de
+  re-queue automatique (D1).
+ACCEPTATION : la page admin liste les workers avec état ; simuler un worker
+mort le fait passer « déconnecté » après le seuil ; un job RUNNING dont le
+worker ne heartbeat plus passe `failed` (`lease_expired`) après expiration
+du bail, sans être relancé.
+
+---
+
+## CHANTIER 2 — Coffre de secrets de job
+
+POURQUOI : le coffre existant est strictement personnel (par utilisateur).
+Il faut des secrets détenus par le système, liés à des jobs, jamais
+consultables par un humain, délivrables à un worker pendant l'exécution.
+
+### 2.1 Modèle de données
+- `job_secrets` (id, tenant_id nullable, name, description, ciphertext
+  Fernet, created_by, created_at, updated_at, rotation_hint nullable).
+- `job_secret_links` (id, tenant_id nullable, job_type, secret_id) :
+  liaison job_type -> secret_id. C'est LE périmètre : un job ne peut jamais
+  lire hors de sa liaison. DÉCISION ACTÉE (D2) : liaison par job_type.
+  Les tables du coffre personnel existant ne sont PAS modifiées ni
+  réutilisées : les secrets de job forment un domaine séparé (P6).
+- Réutiliser le mécanisme Fernet existant : clé maîtresse depuis l'env
+  (VAULT_MASTER_KEY), jamais en base, IV frais à chaque sauvegarde.
+COMMENT : réutiliser TEL QUEL la couche crypto générique de
+`app/core/vault.py` (`encrypt`/`decrypt` : elle n'est pas couplée aux
+users ; le couplage aux users est dans l'API passwords, pas dans la
+crypto) ; MAIS ne pas réutiliser les tables ni les endpoints du coffre
+personnel (P6) ; migration versionnée.
+ACCEPTATION : un dump complet de la base ne révèle aucun plaintext ;
+les migrations du coffre personnel restent vertes ; le endpoint
+passwords existant est inchangé.
+
+### 2.2 API d'administration (admin only)
+- CRUD : list, create, update (remplace le ciphertext, n'expose jamais
+  l'ancien), delete (refusé si lié à un job actif, ou détachement explicite).
+- Interdits : aucun endpoint ne retourne le plaintext à un humain (P6).
+  La « révélation » de l'existant (coffre personnel) ne s'applique pas ici.
+- Toute modification exige l'élévation admin TOTP existante
+  (ELEVATION_TTL_MINUTES) et est auditée.
+ACCEPTATION : tenter un GET qui renverrait le plaintext -> n'existe pas ;
+update remplace le secret ; delete bloqué si liaison active.
+
+### 2.3 DTOs partagés et frontend
+- `JobSecretOut` etc. dans shared/src/shared/models : le frontend liste et
+  lie les secrets sans jamais les recevoir.
+- Page admin : gestion des secrets de job + matrice des liaisons
+  job_type -> secrets.
+ACCEPTATION : le frontend peut créer/liaisonner ; le JSON observé côté
+navigateur ne contient jamais de plaintext.
+
+---
+
+## CHANTIER 3 — Délivrance au moment du job (CŒUR)
+
+POURQUOI : c'est la valeur centrale du design. Un secret n'est donné qu'à un
+worker identifié, pour un job précis, une seule fois, avec une durée de vie
+bornée, et de façon anti-replay. Tout le reste des chantiers existait déjà
+en partie ; celui-ci n'existe pas.
+
+### 3.1 JWT de job au dispatch
+- Quand le worker réclame un job (endpoint de claim, cf. 1.0), le backend
+  calcule et attache un JWT de job signé : `typ: "job"`,
+  `job_id`, `worker_id`, `job_type`, `tenant_id` (nullable, D6),
+  `secrets_scope` (ids des secrets liés, cf. 2.1),
+  `exp` = now + durée max du job (configurable par job_type),
+  `jti` unique stocké côté central (état actif/révoqué/consommé).
+- Le token vit en mémoire du worker uniquement, jamais sur disque.
+COMMENT : réutiliser la couche JWT existante (clés, signature) ; le jti et
+son état en base (une petite table `job_tokens` ou colonnes sur `jobs`).
+ACCEPTATION : un JWT de job ne passe pas la vérification s'il est modifié,
+expiré, ou si son jti est inconnu/révoqué.
+
+### 3.2 Endpoint de délivrance
+- `POST /jobs/{job_id}/credentials` : accepte UNIQUEMENT le JWT de job dont
+  le claim `job_id` correspond à l'URL (sinon 403 + audit
+  `secret_delivery_denied`).
+- Vérifications : signature, exp, jti actif et non consommé, worker_id
+  cohérent avec la session worker courante, IP dans le CIDR du worker,
+  `tenant_id` cohérent avec celui du job (D6).
+- Retourne TOUS les secrets du scope en une seule réponse (pas de fetch
+  sélectif un par un), puis marque le jti `consommé` selon le paramètre
+  `redelivery_window` du job_type (défaut 0 = one-shot strict, cf. D3 :
+  re-livraison possible uniquement pendant la fenêtre éventuelle, pour
+  supporter les retries d'un même job).
+- Audit `secret_delivered` (worker, job, liste des secret_ids, jamais les
+  valeurs).
+ACCEPTATION (tests pytest obligatoires) :
+- worker + JWT du job A demandant les credentials du job B -> 403 + audit ;
+- même jti rejoué -> refus + audit ;
+- jti expiré -> refus ;
+- un token worker (typ: "worker") ne suffit pas pour appeler l'endpoint.
+
+### 3.3 Consommation côté worker
+- Wrapper dans shared/ : `async with job_credentials(job) as creds:` qui
+  récupère tout au début, expose un dict en mémoire, et garantit la perte
+  des références à la fin. Pas de __repr__/__str__ divulguant les valeurs.
+- Scrub des secrets dans tout ce qui remonte : messages d'erreur, résultat
+  persisté en base, logs worker. Règle : avant d'écrire un résultat/erreur
+  en base, passer un filtre qui masque toute valeur de secret connue du job.
+  ATTENTION, code existant : dans `execute_job`, l'erreur est persistée
+  par `job.error = f"{type(exc).__name__}: {exc}"[:2000]` AVANT tout
+  filtrage : le scrub doit s'insérer AVANT cette affectation (ainsi que
+  pour `job.result`), sinon le canal principal de fuite reste ouvert.
+  De même, le `logger.exception(...)` du worker écrit la traceback brute
+  dans les logs process (journald/docker logs) : voir 8.2.
+ACCEPTATION : un job qui échoue en incluant un secret dans son traceback ne
+persiste pas ce secret en base ni dans les logs.
+
+### 3.4 Invalidation et nettoyage
+- Annulation d'un job (l'annulation coopérative existe) -> marquer le jti
+  `révoqué` ; l'endpoint refuse ensuite tout usage.
+- Job de maintenance nocturne existant : purge des jti expirés/consommés.
+- Kick/révocation d'un worker admin -> révocation de tous les jti actifs de
+  ses jobs en cours.
+ACCEPTATION : annuler un job puis rejouer son token -> refus + audit
+`job_token_revoked`.
+
+---
+
+## CHANTIER 4 — Sources git et épinglage de commit
+
+POURQUOI : la chaîne de confiance est git -> script -> demande de secrets.
+Quiconque contrôle le contenu du script contrôle l'usage des credentials.
+Il faut donc que le code exécuté soit déterministe au moment du dispatch.
+
+### 4.1 Modèle de données et administration
+- `job_sources` (id, job_type, repo_url, branch, deploy_key_secret_id
+  -> job_secrets, default_ref). La deploy key EST un secret de job (elle
+  transite par le endpoint de délivrance, elle ne vit pas sur le worker).
+- Admin : CRUD des sources, liaison au secret contenant la deploy key.
+ACCEPTATION : rien dans `job_sources` ni sur le worker ne contient de
+credential git persistant.
+
+### 4.2 Épinglage au dispatch (D8)
+- À la création du job par le scheduler : résoudre branch -> commit hash
+  (ls-remote ou API git), inscrire `commit_hash` dans le job.
+- QUI résout le hash : le SCHEDULER, avec sa PROPRE credential git en
+  lecture seule (secret système chiffré par la même couche Fernet, stocké
+  dans `job_secrets` avec un scope spécial `system:scheduler`, NON
+  délivrable via l'endpoint des workers). La deploy key du job ne sert
+  qu'au worker pour le fetch.
+- Le worker fetch PAR SHA uniquement, jamais la branche mobile : un push
+  après le dispatch ne modifie pas ce qui s'exécutera.
+- Vérification au worker : hash fetché == hash épinglé, sinon abandon +
+  audit `source_mismatch`.
+- Option ultérieure (hors périmètre initial) : vérification de signatures de
+  commit (cosign/gpg) pour verrouiller jusqu'aux auteurs.
+ACCEPTATION : pousser un commit sur la branche après le dispatch ne change
+pas le code exécuté ; un mismatch simulé -> job échoue + audit ; le scope
+`system:scheduler` est refusé par l'endpoint de délivrance aux workers.
+
+### 4.3 Côté worker — politique d'exécution (D9)
+- Fetch dans un répertoire de travail éphémère (tmpfs si possible), venv
+  jetable ou conteneur éphémère, destruction après exécution.
+- Compte git strictement en lecture seule, scoping par repo (deploy key
+  dédiée par repo, pas de PAT partagé).
+- DÉPENDANCES (D9) : les sources DOIVENT embarquer un lockfile complet
+  (uv/requirements.txt avec versions épinglées). Installation en venv
+  temporaire UNIQUEMENT depuis ce lockfile ; INTERDIT d'installer depuis
+  des versions non épinglées ou de laisser le script installer lui-même
+  ses dépendances (pip install exécute du code arbitraire = faille de
+  chaîne d'approvisionnement). Un job sans lockfile est refusé au claim
+  (erreur explicite). Évolution future (hors périmètre initial) : images
+  de base pré-construites par job_type, install sans réseau.
+ACCEPTATION : après exécution, aucune trace des sources ni de la deploy key
+sur le disque du worker ; un job_type sans lockfile est refusé avec un
+message explicite ; l'install se fait uniquement depuis le lockfile.
+
+---
+
+## CHANTIER 5 — Isolation et exécution confinée
+
+POURQUOI : si le job tourne en root avec tous les droits, la moindre
+injection dans un script devient une compromission de l'hôte worker.
+
+- 5.1 Exécution sous utilisateur non-root dédié (ou conteneur éphémère,
+  le déploiement étant déjà Docker). Les secrets passent par des variables
+  internes au process : jamais en argument de commande (visible dans ps),
+  jamais dans un fichier persistant.
+- 5.2 Limites par job : wall-clock max, limites CPU/mémoire, timeout
+  d'inactivité. Réutiliser la priorité et l'annulation existantes.
+- 5.3 Filtrage egress par worker : le worker ne doit pouvoir joindre que
+  l'API centrale, le(s) git, et les cibles légitimes de ses jobs.
+ACCEPTATION : un job qui tente de dépasser ses limites est tué et échoue
+proprement ; l'egress vers une destination non autorisée est bloqué.
+
+---
+
+## CHANTIER 6 — HA du central et durcissement réseau
+
+POURQUOI : le central devient le coffre-fort : sa panne arrête les
+planifications, sa compromission ouvre tout. Il doit être hautement
+disponible et durci. Répondre à la panne PAR des secrets permanents sur les
+workers est interdit : une panne de 15 min est un incident, un coffre
+répliqué sur N workers est une compromission en attente.
+
+### 6.1 HA applicative
+- Backend : N réplicas stateless derrière le reverse proxy (déjà la
+  direction : JWT + sessions en base + pg_notify).
+- Scheduler : passer de « une instance SCHEDULER=1 » à N instances avec
+  leader election par advisory lock Postgres (pattern déjà utilisé pour les
+  migrations) : un actif, N standby, bascule automatique.
+- ACCEPTATION : tuer le scheduler actif -> un standby prend le lead en < 1
+  min, aucun job doublement enfilé.
+
+### 6.2 HA données
+- Postgres : réplication synchrone + failover automatique (Patroni ou
+  équivalent), PgBouncer devant (déjà en TODO repo).
+
+### 6.3 Réseau
+- HTTPS terminating devant le frontend (déjà planifié), et chiffrement
+  backend <-> workers : réseau overlay chiffré (Swarm/K8s) ou mTLS. Idéal :
+  un certificat client par worker, dont le fingerprint est lié au JWT worker
+  (claim dédié).
+- Étendre le fail-fast de boot : VAULT_MASTER_KEY faible/par défaut ->
+  refus de démarrer (même logique que JWT_SECRET).
+
+### 6.4 Modes dégradés (à documenter et tester)
+- Job EN COURS pendant panne central : continue (P5), résultat persisté
+  localement et remonté au retour. Aucun appel runtime bloquant vers le
+  central pendant l'exécution.
+- Jobs EN FILE pendant panne : préservés dans Postgres ; à la reprise,
+  politique par schedule : catch_up / skip / alert (colonne sur
+  `schedules`).
+- Tier 0 (exception courte et explicite) : jobs trop critiques pour
+  attendre (backups de nuit...) autorisés à détenir LEUR secret localement,
+  scellé (systemd-creds TPM2 / LoadCredential), avec un scope minimal
+  (écrire sans lire). Liste administrée explicitement ; tout le reste
+  n'est PAS Tier 0. Critère : « quel est le coût de rater UNE occurrence ? »
+
+---
+
+## CHANTIER 7 — Tests et validation (continu, à chaque chantier)
+
+POURQUOI : la sécurité non testée n'existe pas. La suite existante (pytest
+SQLite + E2E Playwright + make gate) doit être étendue au fil de l'eau.
+
+- 7.1 Unitaires (SQLite, INSECURE_DEV=1) à chaque chantier : login worker +
+  CIDR, refus cross-job, anti-replay jti, révocation à l'annulation, scrub
+  des secrets dans les erreurs, fail-fast VAULT_MASTER_KEY ; plus les tests
+  du chantier 8 (scrub en bloc, troncature, audit log_redacted).
+- 7.2 Tests d'attaque explicites (les scénarios de compromission du design) :
+  * Worker compromis hors exécution -> aucun secret accessible sur disque,
+    tokens expirés/révoqués.
+  * Worker compromis PENDANT son job -> obtient les secrets de SON scope,
+    et rien d'autre (inévitables et acceptés : périmètre minimal + TTL court).
+  * Repo git compromis -> ne suffit pas à obtenir les credentials
+    (épinglage + branches protégées).
+  * Tentative cross-job (JWT du job A -> credentials du job B) -> 403 + audit.
+- 7.3 E2E : scénario admin de création de secret de job + liaison + lancement
+  d'un job démo vérifiant la délivrance (sans jamais afficher de plaintext).
+- 7.4 Chaos/HA : `docker stop backend` pendant un job -> le job finit et
+  remonte son résultat ; kill du scheduler actif -> bascule sans doublon.
+- 7.5 RTO documenté : mesurer et écrire dans le README le temps de reprise
+  du central et le retard maximal induit sur les jobs.
+
+---
+
+## DÉCISIONS ACTÉES PAR LE PROPRIÉTAIRE (l'agent n'a PAS à les rediscuter)
+
+- D1 — Reprise des jobs interrompus : **pas d'auto-reprise**. Un job
+  interrompu reste `failed`, avec la raison, et déclenche une alerte ; la
+  relance est manuelle. Les scripts doivent être écrits idempotents :
+  ajouter un champ `idempotent: bool` par job_type (documenté dans la
+  doc du repo). Évolution future possible (HORS périmètre initial) :
+  auto-retry (max 1) des seuls job_types marqués idempotents. Jamais de
+  reprise "à mi-chemin".
+- D2 — Périmètre des liaisons : **par job_type** (table `job_secret_links`
+  liée au job_type). Si un même script vise des cibles différentes selon
+  le planning, la cible est un PARAMÈTRE du job, pas un secret distinct.
+  Les cas où le secret diffère réellement = deux job_types distincts.
+- D3 — jti : **one-shot strict par défaut**, avec un paramètre par job_type
+  `redelivery_window` (durée, défaut 0 = consommé à la première délivrance).
+  Pendant la fenêtre éventuelle, le même jti peut re-livrer, compteur de
+  délivrances audité. Pas de re-livraison au-delà de la durée max du job.
+- D4 — Temporal : **NON, ne pas l'adopter**. La plateforme existante couvre
+  le besoin (jobs courts planifiés, charge modérée). Ne pas introduire de
+  dépendance Temporal, ni aucun moteur de workflow externe, dans ces
+  chantiers. Critères de révision (informatifs, hors périmètre) : jobs
+  devenant des workflows multi-étapes longs, exécutions de plusieurs heures
+  exigeant une reprise fine, fan-out avec compensation. L'agent ne doit pas
+  anticiper ces critères : exécuter les chantiers tels quels.
+- D5 — Workers DISTANTS via API : **acté**. Le worker actuel
+  (`backend/app/worker`) accède directement à la base Postgres
+  (`get_session_factory()`). Ce mode doit être abandonné pour les workers
+  d'exécution : un worker compromis ne doit JAMAIS avoir les credentials
+  de la base. Tout passe par l'API authentifiée (claim de job, remontée de
+  résultat, heartbeat, credentials). Le process worker existant est réécrit
+  comme client API ; le scheduler, qui reste un composant DU CLUSTER
+  central, garde son accès DB. Conséquences pour le chantier 1 : la
+  boucle de claim passe de `SELECT ... FOR UPDATE SKIP LOCKED` côté worker
+  à un endpoint `POST /jobs/claim` côté backend (le SKIP LOCKED reste,
+  mais côté backend). Voir 1.0 ci-dessous.
+- D6 — Multi-tenant : **acté par anticipation**. L'isolation multi-clients
+  n'existe pas encore dans la plateforme (prochainie étape planifiée du
+  repo) mais TOUTES les nouvelles tables des chantiers 1 et 2 embarquent
+  une colonne `tenant_id` (nullable, sans FK, défaut NULL = tenant unique
+  actuel). Le claim `tenant_id` est ajouté au JWT de job (chantier 3.1)
+  et vérifié à la délivrance (3.2), afin qu'un job du tenant A ne puisse
+  jamais atteindre les secrets du tenant B quand le multi-tenant arrivera.
+  Ne pas créer de clé de chiffrement par tenant (une clé maîtresse unique
+  suffit : le chiffrement au repos protège contre le dump de base, pas
+  contre l'application elle-même).
+- D7 — Bail des jobs running : **acté**. Colonne `lease_expires_at` sur
+  `jobs` (défaut 5 min, rafraîchie par heartbeat du worker exécutant).
+  À expiration : job `failed` avec raison `lease_expired` + alerte.
+  Pas de re-queue automatique (cohérent avec D1).
+- D8 — Épinglage de commit : **acté**. C'est le SCHEDULER qui résout
+  branch -> commit hash, avec sa propre credential git en lecture seule
+  (secret système `system:scheduler`, chiffré Fernet, non délivrable aux
+  workers). La deploy key du job ne sert qu'au fetch côté worker.
+- D9 — Politique d'exécution des scripts fetchés : **acté**. Lockfile
+  complet obligatoire dans les sources (versions épinglées) ; installation
+  uniquement depuis ce lockfile en venv temporaire ; pas d'installation
+  de dépendances non épinglées ni pilotée par le script ; job sans
+  lockfile refusé au claim. Évolution future informative : images de base
+  pré-construites par job_type.
+- D10 — Distribution du worker : **acté**. Le worker devient un point
+  d'entrée INSTALLABLE du monorepo : `python -m app.worker` (ou équivalent)
+  avec UNIQUEMENT `shared` en dépendance (aucune dépendance DB, aucun
+  driver Postgres), un Dockerfile worker dédié, et une doc d'installation
+  (uv). La mécanique de déploiement sur les serveurs distants (Ansible,
+  etc.) est HORS périmètre : l'agent livre un artefact installable et la
+  doc, pas le déploiement.
+- D11 — Signification d'« alerte » : **acté**. Une alerte = événement SSE
+  (temps réel frontend) + ligne d'audit + badge/page « santé » côté admin,
+  le tout ÉMIS via un module de notification interne (`app/notifications`
+  ou équivalent) : interface simple, émetteurs = chantiers jobs/workers,
+  canaux = liste extensible dont SSE est le premier. Le module de
+  notification est un livrable à part entière du chantier 1 (émetteurs :
+  worker_stale, lease_expired) et sera réutilisé pour les alertes des
+  chantiers suivants (source_mismatch, secret_delivery_denied, job raté
+  pendant panne). Les canaux externes (email, webhook) sont HORS
+  périmètre initial, MAIS l'interface du module doit les permettre sans
+  refactor (ajout d'un canal = une classe, pas une réécriture).
+- D12 — Périmètre frontend : **acté**. Backend-first : chaque chantier
+  livre une UI admin MINIMALE fonctionnelle (une page simple par entité :
+  workers, secrets de job + liaisons, sources git, santé, logs), avec
+  i18n en/de/fr complet (gate CI), SANS raffinement visuel. Le soin UI
+  (design, UX) est un chantier cosmétique séparé, APRÈS validation du
+  cœur.
+
+## PRÉCISIONS D'IMPLÉMENTATION (tranchées par le propriétaire)
+
+- **Clé de signature des JWT de job** : clé DÉDIÉE `JOB_TOKEN_SECRET`
+  (env, même politique fail-fast que JWT_SECRET : >= 32 chars, refus de
+  boot sur valeur faible/par défaut). Les tokens de job ne partagent
+  aucune clé avec les tokens humains/worker : confusion impossible.
+- **Auth des endpoints secondaires worker** :
+  * `POST /jobs/{id}/result`, `POST /workers/heartbeat` : JWT worker
+    (typ: "worker"), avec vérification que le job concerné appartient
+    bien à ce worker (claim worker_id vs job en base) ;
+  * annulation : le worker apprend l'annulation au heartbeat (pull,
+    pas SSE : plus simple et compatible P5) et la traite de façon
+    coopérative comme aujourd'hui.
+- **Worker de développement local** : profil compose `local-worker` qui
+  lance le nouveau worker (client API) sur le même hôte, SANS credential
+  Postgres, pour le dev et les E2E Playwright existants. Le compose
+  actuel (workers avec accès DB dans le même réseau) est retiré ou
+  remplacé par ce profil.
+- **Rotation de VAULT_MASTER_KEY** (job secrets) : procédure serveur à
+  implémenter dans le chantier 2 (job de maintenance admin) : décrypter
+  et ré-encrypter les `job_secrets` par lots avec la nouvelle clé pendant
+  que l'ancienne est encore en env (ex. VAULT_MASTER_KEY_PREVIOUS),
+  puis retirer l'ancienne. Documenter la procédure ; un secret devenu
+  indéchiffrable (InvalidToken) est signalé (pattern 409 existant)
+  et doit être ressaisi, jamais ignoré.
+
+---
+
+## CHANTIER 8 — Logs et outputs des jobs (sans fuite d'informations)
+
+POURQUOI : les logs sont le principal canal de sortie par lequel les secrets
+ressortent (mot de passe imprimé en mode verbeux, token dans une URL,
+traceback qui dumppe des variables). Le secret voyage en sens unique
+(coffre -> mémoire du worker -> cible) ; les logs sont un flux de RETOUR :
+ils doivent donc obligatoirement passer par le scrub, seul point où le
+flux retour croise le flux des secrets. Dépend du chantier 3 (il faut la
+liste des secrets du job en mémoire pour scrubber par valeur exacte).
+
+PRINCIPE DIRECTEUR : le worker est le seul à voir le brut ; le central ne
+reçoit que du nettoyé ; la copie brute n'est JAMAIS persistée.
+
+### 8.1 Capture côté worker
+- Capturer stdout, stderr et code retour du script dans un tampon mémoire
+  (pas de fichier temporaire intermédiaire).
+- Cap de volume par job (configurable, défaut 10 Mo) : au-delà, le log est
+  tronqué avec un message explicite dans le log lui-même (jamais un échec
+  silencieux).
+ACCEPTATION : un job produisant 15 Mo de stdout -> log stocké tronqué,
+message de troncature présent, job pas marqué failed pour cette seule cause.
+
+### 8.2 Scrub en bloc, après la fin du job
+- Scrubber en BLOC à la fin de l'exécution (pas en streaming ligne à
+  ligne : un secret peut être coupé entre deux lignes).
+- Ligne 1 de défense : substitution exacte de CHAQUE valeur de secret du
+  job -> `[REDACTED:nom-du-secret]`.
+- Ligne 2 (générique, jamais seule) : patterns `password=`, `token=`,
+  `Bearer `, clés privées PEM, URLs `scheme://user:pass@`, `api[_-]?key=`.
+- Interdiction de faire transiter le brut par un quelconque canal latéral :
+  journald/syslog du host, docker logs d'un conteneur worker (le driver de
+  logs du conteneur worker doit être désactivé ou ne recevoir que le flux
+  nettoyé), agrégateurs (ELK/Loki/Sentry) tant que le nettoyage n'est pas
+  garanti en amont.
+- Le résultat/erreur persisté en base (cf. 3.3) passe par le même scrubber.
+ACCEPTATION (tests pytest obligatoires) :
+- un script démo imprimant volontairement la valeur d'un secret de son
+  scope -> log stocké contient `[REDACTED:...]` et NON la valeur ;
+- un traceback contenant un secret -> rien en base ni dans les logs ;
+- un token dans une URL d'erreur -> masqué ;
+- aucun fichier temporaire contenant du brut résiduel après exécution.
+
+### 8.3 Persistance et accès côté central
+- Stockage des logs nettoyés dans Postgres, liés au `job_id` (cohérent avec
+  le reste : une base, une sauvegarde, un audit). Pas d'indexation
+  plein-texte des valeurs.
+- Droits différenciés : le résultat court (état + sortie abrégée) visible
+  aux utilisateurs concernés ; le log complet restreint à un rôle dédié
+  (admin + élévation TOTP existante). Rappel : un log nettoyé reste de
+  l'information sensible (noms d'hôtes, chemins, emails).
+- Rétention limitée (configurable, défaut 30 jours), purge par le job de
+  maintenance nocturne existant.
+ACCEPTATION : un utilisateur non admin ne peut pas lire le log complet ;
+les logs de plus de N jours sont purgés par la maintenance nocturne.
+
+### 8.4 Détection et correction à la source
+- Événement d'audit dédié `log_redacted` (job, secret concerné, jamais la
+  valeur) à chaque match du scrub : cela identifie les scripts qui
+  impriment des secrets, donc où corriger la source.
+- Convention du repo à documenter : les scripts ne loggent jamais de
+  credentials ; privilégier les librairies qui masquent nativement
+  (requests pour les URL credentials, psycopg pour les mots de passe).
+- Le mode debug verbeux éventuel doit exiger l'élévation admin, être
+  temporaire, audité, et scrubé comme le reste.
+ACCEPTATION : un scrub matché génère un audit `log_redacted` consultable
+côté admin ; la convention est écrite dans la doc du repo.
+
+---
+
+## DÉPLOIEMENT OPÉRATIONNEL (hors périmètre de l'agent — rappel)
+
+L'agent ne fait PAS ces étapes ; elles appartiennent au propriétaire :
+- importer les credentials existants (ceux qui traînent aujourd'hui dans
+  les scripts des serveurs) dans le coffre de job, au fur et à mesure ;
+- déployer les workers sur les serveurs distants (D10 fournit l'artefact
+  et la doc) ;
+- basculer progressivement les scripts existants vers le nouveau
+  mécanisme, machine par machine, en supprimant les anciens fichiers de
+  credentials à chaque bascule ;
+- activer le multi-tenant quand la plateforme l'implémentera (D6).
+
+## RÉFÉRENCES DE CONCEPTION (hors repo)
+- Modèle d'inspiration : HashiCorp Vault AppRole (bind_secret_id ~ CIDR,
+  policies par chemin ~ secrets_scope, TTL courts) et Vault Agent.
+- Scellement local Tier 0 : systemd-credentials / LoadCredential + TPM2.
+- Principes : rayon d'explosion minimal, TTL courts, tout audité, tout
+  révocable en < 1 h.

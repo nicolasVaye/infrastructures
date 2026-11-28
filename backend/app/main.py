@@ -2,7 +2,8 @@
 
 Run (dev):  uvicorn app.main:app --reload --port 8000
 Run (prod): uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
-Workers:   python -m app.worker   (scale horizontally, any number of processes)
+Scheduler (central): python -m app.scheduler  (N replicas, advisory-lock leader election)
+Execution workers:   the installable `worker/` package (pure API client, no DB credential)
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from app.core.db import get_engine, get_session_factory
 
 logger = logging.getLogger(__name__)
 
-# Root logging setup, mirroring app/worker/__init__.py: without it uvicorn
+# Root logging setup, mirroring the scheduler/worker entry points: without it uvicorn
 # only configures its own loggers (access/error) and every application-level
 # INFO record — including the SSE observability of app/events.py
 # ("Listening on Postgres channel", "SSE subscriber #N connected",
@@ -91,6 +92,7 @@ def create_app() -> FastAPI:
 
     from app.api import audit, auth, idps, jobs, sessions, settings, users
     from app.api import activity, dcim, passwords
+    from app.api import job_secrets, job_sources, maintenance, workers
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(sessions.router)
@@ -101,6 +103,10 @@ def create_app() -> FastAPI:
     app.include_router(activity.router)
     app.include_router(dcim.router)
     app.include_router(passwords.router)
+    app.include_router(workers.router)
+    app.include_router(job_secrets.router)
+    app.include_router(job_sources.router)
+    app.include_router(maintenance.router)
 
     # Real-time change events (SSE) — see app/events.py
     from app import events

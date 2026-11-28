@@ -80,6 +80,32 @@ class AuditAction(str, enum.Enum):
     TWOFA_FAILED = "twofa_failed"
     ELEVATED = "elevated"
     ELEVATION_FAILED = "elevation_failed"
+    # Jobs scheduling: workers, job secret vault, credential delivery,
+    # git sources, logs (TO_DO.jobs_scheduling).
+    WORKER_LOGIN = "worker_login"
+    WORKER_LOGIN_FAILED = "worker_login_failed"
+    WORKER_HEARTBEAT_STALE = "worker_heartbeat_stale"
+    WORKER_CREATED = "worker_created"
+    WORKER_UPDATED = "worker_updated"
+    WORKER_DELETED = "worker_deleted"
+    WORKER_REVOKED = "worker_revoked"
+    JOB_SECRET_CREATED = "job_secret_created"
+    JOB_SECRET_UPDATED = "job_secret_updated"
+    JOB_SECRET_DELETED = "job_secret_deleted"
+    JOB_SECRET_LINKED = "job_secret_linked"
+    JOB_SECRET_UNLINKED = "job_secret_unlinked"
+    JOB_SOURCE_CREATED = "job_source_created"
+    JOB_SOURCE_UPDATED = "job_source_updated"
+    JOB_SOURCE_DELETED = "job_source_deleted"
+    JOB_TYPE_UPDATED = "job_type_updated"
+    JOB_CLAIMED = "job_claimed"
+    SECRET_DELIVERED = "secret_delivered"
+    SECRET_DELIVERY_DENIED = "secret_delivery_denied"
+    JOB_TOKEN_REVOKED = "job_token_revoked"
+    JOB_LEASE_EXPIRED = "job_lease_expired"
+    SOURCE_MISMATCH = "source_mismatch"
+    LOG_REDACTED = "log_redacted"
+    ALERT_RAISED = "alert_raised"
 
 
 class JobStatus(str, enum.Enum):
@@ -90,6 +116,30 @@ class JobStatus(str, enum.Enum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class JobTokenStatus(str, enum.Enum):
+    """Lifecycle of a job JWT's ``jti`` (anti-replay anchor, D3).
+
+    active -> consumed (one-shot, redelivery_window=0) or delivered
+    (re-deliverable until ``delivered_until``); revoked on cancel/worker
+    kick. Replay of a consumed/revoked jti is refused and audited.
+    """
+
+    ACTIVE = "active"
+    DELIVERED = "delivered"
+    CONSUMED = "consumed"
+    REVOKED = "revoked"
+
+
+class MissedPolicy(str, enum.Enum):
+    """What the scheduler does with occurrences missed during a central
+    outage (6.4 degraded modes): catch_up enqueues one catch-up job,
+    skip silently fast-forwards, alert only raises an alert."""
+
+    CATCH_UP = "catch_up"
+    SKIP = "skip"
+    ALERT = "alert"
 
 
 class SessionStatus(str, enum.Enum):

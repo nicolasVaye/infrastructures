@@ -98,14 +98,14 @@ services:
         - traefik.enable=false
 
   worker:
-    # Same image as the backend; only the command differs. Scale freely:
-    # every replica claims jobs with FOR UPDATE SKIP LOCKED.
-    image: ${REG:-localhost}/infra-backend:${TAG:-latest}
-    command: ["uv", "run", "python", "-m", "app.worker"]
+    # Execution worker — a PURE API CLIENT (D5): dedicated image, NO
+    # DATABASE_URL, non-root user. Claims jobs via POST /jobs/claim.
+    # Scale freely; the backend serializes claims (SKIP LOCKED).
+    image: ${REG:-localhost}/infra-worker:${TAG:-latest}
     environment:
-      DATABASE_URL: postgresql+asyncpg://${DB_USER:-infra}:${DB_PASSWORD}@postgres:5432/infrastructures
-      JWT_SECRET: ${JWT_SECRET}
-      SCHEDULER: "0"
+      BACKEND_URL: http://backend:8000
+      WORKER_NAME: ${WORKER_NAME:-swarm-worker}
+      WORKER_API_KEY: ${WORKER_API_KEY}
     networks: [private]
     deploy:
       replicas: 4
@@ -113,13 +113,14 @@ services:
         limits: { memory: 512M }
 
   scheduler:
-    # Exactly ONE instance (CRON enqueues must not be duplicated).
+    # CRON scheduler — a CENTRAL component with DB access; N replicas are
+    # fine, leader election (advisory lock) keeps exactly one active.
     image: ${REG:-localhost}/infra-backend:${TAG:-latest}
-    command: ["uv", "run", "python", "-m", "app.worker"]
+    command: ["uv", "run", "python", "-m", "app.scheduler"]
     environment:
       DATABASE_URL: postgresql+asyncpg://${DB_USER:-infra}:${DB_PASSWORD}@postgres:5432/infrastructures
       JWT_SECRET: ${JWT_SECRET}
-      SCHEDULER: "1"
+      JOB_TOKEN_SECRET: ${JOB_TOKEN_SECRET}
     networks: [private]
     deploy:
       replicas: 1

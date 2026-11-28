@@ -36,7 +36,20 @@ from __future__ import annotations
 from nicegui import ui
 
 TREE_NAME_SLOT = '''
-    <q-td :props="props">
+    <!-- v8.x: the WHOLE name cell is the drag source (not just the inner
+         .row div) — grabbing the cell padding used to find no draggable
+         ancestor and fell back to TEXT SELECTION instead of a drag. The
+         @dragstart lives on the q-td (not the div) so it fires whichever
+         element inside the cell actually started the drag. -->
+    <!-- v8.x: data-rack-h carries the device height in U when the row is a
+         rack-view drag source — the delegated dragover listener
+         (__rackDndHl) reads it to paint the U footprint. Null removes
+         the attribute, so plain tree rows are unaffected. -->
+    <q-td :props="props"
+          :class="props.row.draggable ? 'dcim-drag-dev' : ''"
+          :draggable="!!props.row.draggable"
+          :data-rack-h="props.row.rack_h != null ? String(props.row.rack_h) : null"
+          @dragstart="$parent.$emit('rowdragstart', props.row)">
         <div v-if="props.row.flag && props.row.selected"
              :class="props.row.flag" style="display:none"></div>
         <!-- NO @click on the row div: a conditional @click.stop swallowed
@@ -47,9 +60,7 @@ TREE_NAME_SLOT = '''
              propagates to the <tr>. -->
         <div class="row items-center no-wrap"
              :class="props.row.row_class || ''"
-             :style="'padding-left:' + (props.row.indent || 0) + 'px; gap: 4px;'"
-             :draggable="!!props.row.draggable"
-             @dragstart="$parent.$emit('rowdragstart', props.row)">
+             :style="'padding-left:' + (props.row.indent || 0) + 'px; gap: 4px;'">
             <q-icon v-if="props.row.has_children && props.row.chevron === 'before'"
                     :name="props.row.expanded ? 'keyboard_arrow_down'
                                               : 'keyboard_arrow_right'"
@@ -86,6 +97,19 @@ TREE_NAME_SLOT = '''
 '''
 
 
+# Info column (count / model): when the row is draggable, the WHOLE cell
+# is a drag source (not just the name cell) and carries the dcim-drag-dev
+# class so the delegated dragstart handler (closest('.dcim-drag-dev'))
+# recognizes it (v8.x: drag must start from the model column too).
+TREE_INFO_SLOT = '''
+    <q-td :props="props"
+          :class="props.row.draggable ? 'dcim-drag-dev' : ''"
+          :draggable="!!props.row.draggable"
+          :data-rack-h="props.row.rack_h != null ? String(props.row.rack_h) : null"
+          @dragstart="$parent.$emit('rowdragstart', props.row)">{{ props.value }}</q-td>
+'''
+
+
 def tree_table(rows: list, columns: list, handlers: dict,
                css_classes: str = 'w-full dcim-table'):
     """One emulated-tree ui.table: flat rows, pagination disabled (a
@@ -100,6 +124,8 @@ def tree_table(rows: list, columns: list, handlers: dict,
     tbl = ui.table(columns=columns, rows=rows, row_key='uid',
                    pagination=0).classes(css_classes)
     tbl.add_slot('body-cell-name', TREE_NAME_SLOT)
+    if any(c.get('name') == 'info' for c in columns):
+        tbl.add_slot('body-cell-info', TREE_INFO_SLOT)
     for event, handler in handlers.items():
         tbl.on(event, handler)
     return tbl

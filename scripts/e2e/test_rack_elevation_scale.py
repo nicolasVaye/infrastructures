@@ -19,25 +19,15 @@ Run: PW=... uv run --with playwright -- python scripts/e2e/test_rack_elevation_s
 
 import time
 
-from _e2e import (api, check, cleanup_delete, click_tree_row, free_spot,
-                  login_token, nav, room_with_dims, run)
+from _e2e import (api, check, cleanup_delete, free_spot, login_token,
+                  open_equip, room_with_dims, run)
 
 U_PX = 20
 
 
 def _open_rack_view(page, room, rack) -> None:
-    nav(page, "/dcim/sites")
-    click_tree_row(page, room["name"], wait=15.0)
-    click_tree_row(page, rack["name"], wait=15.0)
-    page.evaluate("""() => {
-        const cards = [...document.querySelectorAll('.card.p-3')];
-        const c = cards[cards.length - 1];
-        const btn = [...c.querySelectorAll('button')].find(
-            x => x.querySelector('.q-icon')
-               && x.querySelector('.q-icon').textContent === 'dns');
-        if (btn) btn.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-    }""")
-    time.sleep(2.5)
+    # v8.x: the rack view is the 'equip' middle-pane mode (no more dialog)
+    open_equip(page, room["name"], rack["name"])
 
 
 def test(page, errors) -> None:
@@ -75,17 +65,17 @@ def test(page, errors) -> None:
             "status": "stock"})
         _open_rack_view(page, room, rack)
         dlg_txt = page.evaluate(
-            "() => (document.querySelector('.q-dialog') || {})"
+            "() => (document.querySelector('.plan-space .rack-equip') || {})"
             ".innerText || ''")
         check("no 'Modifier' button in the assignment window",
               "Modifier" not in dlg_txt, True)
 
         # --- true U scale: block = h*U_PX, slot = U_PX ------------------
         scale = page.evaluate("""() => {
-            const blk = [...document.querySelectorAll('.q-dialog [data-rack-h]')]
+            const blk = [...document.querySelectorAll('.plan-space .rack-equip [data-rack-h]')]
                 .find(b => b.innerText.includes('zz-scale-dev'));
             const slot = document.querySelector(
-                '.q-dialog .rack-u-slot');
+                '.plan-space .rack-equip .rack-u-slot');
             return {
                 block_h: blk ? blk.getBoundingClientRect().height : null,
                 block_attr: blk ? blk.getAttribute('data-rack-h') : null,
@@ -99,7 +89,7 @@ def test(page, errors) -> None:
 
         # --- SINGLE U-number gutter BETWEEN the two faces -----------------
         gut = page.evaluate("""() => {
-            const dlg = document.querySelector('.q-dialog');
+            const dlg = document.querySelector('.plan-space .rack-equip');
             const g = dlg.querySelector('.rack-u-gutter');
             if (!g) return {found: false};
             const cells = [...g.children];
@@ -113,13 +103,18 @@ def test(page, errors) -> None:
                     first: cells[0] ? cells[0].innerText : null,
                     cell_h: cells[0]
                         ? cells[0].getBoundingClientRect().height : null,
-                    // between the front slot column and the rear slot column
+                    // right of the front slot column; and left of the rear
+                    // column when both faces share a line (v8.x: on a narrow
+                    // pane the rear face wraps BELOW the front one)
+                    sameLine: Math.abs(fr.top - rr.top) < 5,
                     between: gr.left >= fr.right - 2
-                          && gr.right <= rr.left + 2};
+                          && gr.right <= fr.right + 30
+                          && (Math.abs(fr.top - rr.top) >= 5
+                              || gr.right <= rr.left + 2)};
         }""")
         check("exactly one gutter in the dialog",
               page.evaluate(
-                  "() => document.querySelectorAll('.q-dialog .rack-u-gutter').length") == 1,
+                  "() => document.querySelectorAll('.plan-space .rack-equip .rack-u-gutter').length") == 1,
               True)
         check("gutter found", gut.get("found"), True)
         check("gutter has one cell per U", gut.get("n"), u_size)
@@ -129,12 +124,68 @@ def test(page, errors) -> None:
         check("gutter sits BETWEEN front and rear",
               gut.get("between"), True)
 
+        # --- v8.x: occupied U numbers are RED + centered; free ones not ---
+        gstyle = page.evaluate("""() => {
+            const pane = document.querySelector('.plan-space .rack-equip');
+            const cells = [...pane.querySelectorAll('.rack-u-gutter > *')];
+            const used = cells.find(c => c.textContent === '1');   // U1 occupied
+            const free = cells.find(c => c.textContent === String(
+                document.querySelector('.plan-space [data-face="front"]')
+                    .getAttribute('data-u-size')));                 // top U free
+            const cs = el => el ? getComputedStyle(el) : null;
+            return {usedCls: used && used.className,
+                    usedColor: cs(used) ? cs(used).color : null,
+                    usedAlign: cs(used) ? cs(used).textAlign : null,
+                    freeCls: free && free.className,
+                    freeColor: cs(free) ? cs(free).color : null,
+                    freeAlign: cs(free) ? cs(free).textAlign : null};
+        }""")
+        check("occupied U number carries .rack-u-used",
+              "rack-u-used" in (gstyle["usedCls"] or ""), True)
+        check("occupied U number is RED rgb(239,68,68)",
+              gstyle["usedColor"], "rgb(239, 68, 68)")
+        check("occupied U number is CENTERED", gstyle["usedAlign"], "center")
+        check("free U number has NO .rack-u-used",
+              "rack-u-used" not in (gstyle["freeCls"] or ""), True)
+        check("free U number stays right-aligned", gstyle["freeAlign"],
+              "right")
+
+        # --- v8.x: device image stretches to the full block (100% 100%) ---
+        bgs = page.evaluate("""() => {
+            const blk = [...document.querySelectorAll(
+                '.plan-space .rack-equip [data-rack-h]')]
+                .find(b => b.innerText.includes('zz-scale-dev'));
+            return blk ? getComputedStyle(blk).backgroundSize : null;
+        }""")
+        # computed value has one entry per background layer ("auto 100%, auto")
+        check("block image background-size == auto 100% (NetBox-style: "
+              "height-anchored, natural aspect kept, never stretched)",
+              (bgs or "").split(",")[0].strip(), "auto 100%")
+
+        # --- v8.x: elevation column WIDE enough for the natural image ------
+        # library device SVGs are viewBox 240x80 (3:1 per U): the elevation
+        # column must be at least 3 x U-height wide so the height-anchored
+        # image fits without crop (it is centered, never deformed)
+        aspect = page.evaluate("""() => {
+            const face = document.querySelector(
+                '.plan-space .rack-equip [data-face="front"]');
+            const elev = face.querySelector(':scope > div');
+            const slot = face.querySelector('.rack-u-slot');
+            const er = elev.getBoundingClientRect();
+            const sr = slot.getBoundingClientRect();
+            return {w: er.width, h: sr.height,
+                    ratio: sr.height ? er.width / sr.height : 0};
+        }""")
+        check("elevation width >= 3 x U-slot height (image fits uncropped), "
+              f"got ratio {aspect['ratio']:.2f}", aspect["ratio"] >= 3.0 - 0.05,
+              True)
+
         # --- hover green outline on a free U ------------------------------
-        slot = page.locator(".q-dialog .rack-u-slot").first
+        slot = page.locator(".plan-space .rack-equip .rack-u-slot").first
         slot.hover()
         time.sleep(0.5)
         shadow = page.evaluate("""() => {
-            const s = document.querySelector('.q-dialog .rack-u-slot');
+            const s = document.querySelector('.plan-space .rack-equip .rack-u-slot');
             return getComputedStyle(s).boxShadow;
         }""")
         check("hovered free U gets the green outline",
@@ -142,20 +193,20 @@ def test(page, errors) -> None:
 
         # --- drag footprint: green when free, RED on overlap --------------
         occ_attr = page.evaluate("""() => document.querySelector(
-            '.q-dialog [data-face="front"]').getAttribute('data-occupied')""")
+            '.plan-space .rack-equip [data-face="front"]').getAttribute('data-occupied')""")
         check("face row publishes its occupied U ranges",
               occ_attr, f"1-{h}")
 
         def _drag_over(u_slot: int) -> dict:
             return page.evaluate("""(u) => {
                 const chip = [...document.querySelectorAll(
-                    '.q-dialog .stock-drop-zone [data-rack-h]')]
+                    '.plan-space .rack-equip .stock-cards td.dcim-drag-dev[data-rack-h]')]
                     .find(b => b.innerText.includes('zz-scale-loose'));
                 if (!chip) return {found: false};
                 chip.dispatchEvent(new Event('dragstart', {bubbles: true}));
                 const dragH = window.__rackDragH;
                 const face = document.querySelector(
-                    '.q-dialog [data-face="front"]');
+                    '.plan-space .rack-equip [data-face="front"]');
                 const slot = face.querySelector(
                     '.rack-u-slot[data-u="' + u + '"]');
                 if (!slot) return {found: false, dragH};
@@ -192,7 +243,7 @@ def test(page, errors) -> None:
               ov.get("bad"), exp_bad)
         check("overlapping footprint has no GREEN slot", ov.get("hl"), [])
         blk_red = page.evaluate("""() => {
-            const blk = [...document.querySelectorAll('.q-dialog [data-u-start]')]
+            const blk = [...document.querySelectorAll('.plan-space .rack-equip [data-u-start]')]
                 .find(b => b.innerText.includes('zz-scale-dev'));
             return blk ? blk.classList.contains('rack-u-bad') : null;
         }""")
@@ -200,7 +251,7 @@ def test(page, errors) -> None:
 
         # drop on the overlapping slot -> backend 409 + LOCALIZED toast
         page.evaluate("""(u) => {
-            const face = document.querySelector('.q-dialog [data-face="front"]');
+            const face = document.querySelector('.plan-space .rack-equip [data-face="front"]');
             const slot = face.querySelector('.rack-u-slot[data-u="' + u + '"]');
             slot.dispatchEvent(new Event('drop', {bubbles: true,
                                                   cancelable: true}));
@@ -218,7 +269,7 @@ def test(page, errors) -> None:
 
         # drop on the free bottom slot -> lands at the clamped top U
         res = page.evaluate("""() => {
-            const face = document.querySelector('.q-dialog [data-face="front"]');
+            const face = document.querySelector('.plan-space .rack-equip [data-face="front"]');
             const slot = face.querySelector('.rack-u-slot[data-u="' + %d + '"]');
             slot.dispatchEvent(new Event('dragover', {bubbles: true,
                                                       cancelable: true}));
@@ -237,6 +288,40 @@ def test(page, errors) -> None:
         check("footprint before drop == slots start..start+h-1",
               res["marked"],
               list(range(expected_start + h - 1, expected_start - 1, -1)))
+
+        # --- v8.x height fit: --rack-u-px grows with the window height ---
+        def _u_px() -> dict:
+            return page.evaluate("""() => {
+                const pane = document.querySelector('.plan-space .rack-equip');
+                const slot = pane.querySelector('.rack-u-slot');
+                const gut = pane.querySelector('.rack-u-gutter > *');
+                const blk = [...pane.querySelectorAll('[data-rack-h]')]
+                    .find(b => b.innerText.includes('zz-scale-dev'));
+                const h = blk ? parseInt(blk.getAttribute('data-rack-h')) : 1;
+                return {varVal: getComputedStyle(pane)
+                                 .getPropertyValue('--rack-u-px').trim(),
+                        slot: slot ? slot.getBoundingClientRect().height : null,
+                        gutter: gut ? gut.getBoundingClientRect().height : null,
+                        block: blk ? blk.getBoundingClientRect().height : null,
+                        h};
+            }""")
+        d = _u_px()
+        check("default window: U height stays at the 20px default",
+              d["slot"], float(U_PX))
+        check("gutter cell aligned with the slot", d["gutter"], d["slot"])
+        check("block height == h * U height", d["block"],
+              float(d["h"] * d["slot"]))
+        page.set_viewport_size({"width": 1920, "height": 1400})
+        time.sleep(2.5)
+        t = _u_px()
+        check("tall window (1400px): U height grew beyond 20px",
+              (t["slot"] or 0) > 24, True)
+        check("tall window: gutter still aligned with the slot",
+              t["gutter"], t["slot"])
+        check("tall window: block still h * U height",
+              t["block"], float(t["h"] * t["slot"]))
+        page.set_viewport_size({"width": 1280, "height": 720})
+        time.sleep(2.0)
 
         check("no JS page errors", errors == [])
     finally:

@@ -1,11 +1,21 @@
 # CI — Gitea Actions (syntaxe compatible GitHub Actions, dossier canonique
-# .gitea/workflows/ ; l'ancien .github/workflows/ci.yml a été supprimé).
+# .gitea/workflows/ ; .github/workflows/ci.yml existe en parallèle et joue
+# le même gate `quality` côté GitHub).
 #
 # Deux jobs :
 #   quality — compileall + i18n + ruff + pytest (rapide, aucune dépendance)
 #   e2e     — démarre la stack compose SANS Keycloak, installe Playwright
 #             chromium et joue la suite E2E COMPLÈTE (~30 min) à chaque
 #             push/PR et workflow_dispatch (plus de mode smoke).
+#
+# POLITIQUE « tout exécuter » : AUCUN arrêt à la première erreur.
+#   - job quality : chaque étape a continue-on-error: true et un id ;
+#     une étape finale "verdict" (if: always()) échoue le job si au moins
+#     une étape a échoué (steps.<id>.outcome == 'failure'). Ainsi un ruff
+#     rouge n'empêche plus de voir le résultat des tests.
+#   - job e2e : `make test-e2e` exécute TOUS les scénarios Playwright
+#     (boucle agrégée dans le Makefile) et ne rend la main qu'à la fin,
+#     en listant les scénarios en échec.
 #
 # ⚠ PRÉREQUIS RUNNER (act_runner) — le job e2e exige que l'environnement
 #   d'exécution du job fournisse :
@@ -49,29 +59,66 @@ jobs:
           curl -LsSf https://astral.sh/uv/install.sh | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # Every check step runs even if a previous one failed
+      # (continue-on-error); the verdict step at the end fails the job.
       - name: Byte-compile every package (syntax gate)
+        id: compile
+        continue-on-error: true
         run: >-
           uv run --no-project --python 3.12 --
-          python -m compileall -q backend/app frontend/app shared/src
+          python -m compileall -q backend/app frontend/app shared/src worker/app
 
       - name: i18n completeness check (en/de/fr, no duplicates)
+        id: i18n
+        continue-on-error: true
         run: uv run --no-project --python 3.12 -- python scripts/check_i18n.py
 
       - name: Install backend + dev dependencies
+        id: install-backend
+        continue-on-error: true
         working-directory: backend
         run: uv sync --extra dev
 
-      - name: Ruff (backend)
+      - name: Install worker package + dev dependencies
+        id: install-worker
+        continue-on-error: true
+        working-directory: worker
+        run: uv sync --extra dev
+
+      - name: Ruff (backend + worker)
+        id: ruff
+        continue-on-error: true
         # Pinned: a new major could widen the default rule set again and
         # turn the gate red overnight (0.17 did). Bump deliberately.
-        run: uvx ruff@0.17.3 check backend
+        run: uvx ruff@0.17.3 check backend worker
 
-      - name: Backend tests (SQLite, in-process)
+      - name: Backend tests (SQLite, in-process — whole suite, no -x)
+        id: test-backend
+        continue-on-error: true
         working-directory: backend
         run: uv run pytest -q
         env:
           INSECURE_DEV: "1"
           JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
+
+      - name: Worker package tests (API client, mocked transport — whole suite)
+        id: test-worker
+        continue-on-error: true
+        working-directory: worker
+        run: uv run pytest -q
+        env:
+          INSECURE_DEV: "1"
+          JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
+
+      - name: Verdict — fail the job if ANY step above failed
+        if: always()
+        run: |
+          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }}"
+          echo "step outcomes: $outcomes"
+          case "$outcomes" in
+            *failure*|*cancelled*) echo "==> QUALITY GATE: FAILED"; exit 1 ;;
+          esac
+          echo "==> QUALITY GATE: PASSED (all steps)"
 
   e2e:
     name: E2E against the real stack (Playwright)
@@ -97,9 +144,13 @@ jobs:
           pw="CI-e2e-$(openssl rand -hex 12)"
           {
             echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "JOB_TOKEN_SECRET=$(openssl rand -hex 32)"
             echo "STORAGE_SECRET=$(openssl rand -hex 32)"
             echo "SEED_ADMIN_PASSWORD=$pw"
             echo "VAULT_MASTER_KEY=$(head -c 32 /dev/urandom | base64 -w0)"
+            # Seed worker for the `local-worker` profile (E2E job execution):
+            # the bootstrap creates the worker, the hash only is stored.
+            echo "SEED_WORKER_API_KEY=$(openssl rand -hex 24)"
             echo "UI_DEBUG=0"
             # No mandatory 2FA in CI: the seed script and the E2E suite act
             # as admin WITHOUT TOTP — with the default (1) every admin write
@@ -110,8 +161,8 @@ jobs:
           } > .env
           echo "E2E_PW=$pw" >> "$GITHUB_ENV"
 
-      - name: Build + start the stack (CI port override, wait for healthchecks)
-        run: COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml make up-core
+      - name: Build + start the stack (CI port override + local-worker profile, wait for healthchecks)
+        run: COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml docker compose --profile local-worker up -d --build --wait --wait-timeout 300
 
       # The job container's "localhost" is NOT the runner host: pick the
       # first host that actually answers (localhost covers a host-mode
@@ -155,11 +206,14 @@ jobs:
       - name: Seed the DCIM example dataset
         run: SEED_PASSWORD="$E2E_PW" SEED_BASE="$E2E_API" make seed-dcim
 
-      - name: E2E — full suite (every push/PR, no input needed)
+      # The Makefile loop runs EVERY scenario (no early exit) and exits
+      # non-zero at the end, listing the failed ones — one red scenario
+      # never hides the others. Teardown below runs regardless (always()).
+      - name: E2E — full suite, ALL scenarios (every push/PR, no input needed)
         run: make test-e2e
 
       - name: Tear the stack down
         if: always()
         run: >-
           COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml
-          docker compose down -v --remove-orphans
+          docker compose --profile local-worker down -v --remove-orphans

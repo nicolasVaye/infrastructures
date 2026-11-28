@@ -1,20 +1,20 @@
-"""Rack view: drag a RACKED device onto the STOCK zone to unrack it.
+"""Rack view (equip pane): drag a RACKED device onto a stock card to
+unrack it.
 
-The assignment window (rack elevation + stock catalog) now has the
-stock zone as a DROP TARGET: dragging a racked block from the elevation
-onto the stock zone PATCHes the device with rack_id=None, position
-cleared and status='stock' — the block leaves the elevation and a chip
-appears in the stock zone. Dropping a STOCK chip onto the stock zone is
-a no-op (dragged['racked'] is False).
+v8.x: the equip pane's stock zone is the SAME 3 stock cards as the stock
+view, and each card is a DROP TARGET: dragging a racked block from the
+elevation onto the loose-spares card PATCHes the device with
+rack_id=None, position cleared and status='stock' — the block leaves
+the elevation and a device row appears in the card. Dropping a stock row
+back on its own card is a no-op (same stock_id).
 
 Steps:
 1. API: create a stock device in a dimensioned room's rack, rack it at U1.
-2. Open the rack view (tree -> room -> rack row -> dns button in the
-   rack card), the block is visible in the elevation.
-3. Synthetic DnD: dragstart on the block, dragover+drop on
-   .stock-drop-zone -> device unracked (API), chip back in stock,
-   localized toast.
-4. Negative: drop a STOCK chip on the stock zone -> nothing changes.
+2. Open the equip pane (room + rack rows + Équiper toggle); the block is
+   visible in the elevation.
+3. Synthetic DnD: dragstart on the block, dragover+drop on the loose
+   card -> device unracked (API), row back in the cards, localized toast.
+4. Negative: drop a stock row on the loose card -> nothing changes.
 
 Run: PW=... uv run --with playwright -- python scripts/e2e/test_rack_unrack.py
 """
@@ -23,23 +23,13 @@ import time
 
 from playwright.sync_api import sync_playwright
 
-from _e2e import (api, check, click_tree_row, free_spot, login_token, nav,
-                  open_admin, room_with_dims, run)
+from _e2e import (api, check, free_spot, login_token, open_equip,
+                  room_with_dims, run)
 
 
 def _open_rack_view(page, room, rack):
-    nav(page, "/dcim/sites")
-    click_tree_row(page, room["name"], wait=15.0)
-    click_tree_row(page, rack["name"], wait=15.0)
-    page.evaluate("""() => {
-        const cards = [...document.querySelectorAll('.card.p-3')];
-        const c = cards[cards.length - 1];
-        const btn = [...c.querySelectorAll('button')].find(
-            x => x.querySelector('.q-icon')
-               && x.querySelector('.q-icon').textContent === 'dns');
-        if (btn) btn.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-    }""")
-    time.sleep(2.0)
+    # v8.x: the rack view is the 'equip' middle-pane mode (no more dialog)
+    open_equip(page, room["name"], rack["name"])
 
 
 def test(page, errors) -> None:
@@ -66,34 +56,36 @@ def test(page, errors) -> None:
               (rack["id"], 1))
 
         _open_rack_view(page, room, rack)
-        dlg = page.evaluate("""() => [...document.querySelectorAll('.q-dialog')]
-            .map(d => d.innerText.slice(0, 40))""")
-        check("rack view dialog open", any(rack["name"] in x for x in dlg),
-              True)
-        # an elevation BLOCK carries data-u-start (a stock chip only has
-        # data-search + a bare '<n>U' label) — use the attribute to tell
-        # them apart
+        pane = page.evaluate("""() => {
+            const p = document.querySelector(
+                '.plan-space .rack-equip .stock-cards');
+            return p ? p.innerText.slice(0, 40) : null;
+        }""")
+        check("equip pane stock cards open", bool(pane), True)
+        # an elevation BLOCK carries data-u-start (a stock-card row is a
+        # <tr>, not a div) — use the attribute to tell them apart
         block = page.evaluate("""() => {
             const blocks = [...document.querySelectorAll(
-                '.q-dialog div[data-u-start]')];
+                '.plan-space .rack-equip div[data-u-start]')];
             return blocks.some(b => b.innerText.includes('zz-unrack'));
         }""")
         check("racked block visible in the elevation", block, True)
-        check("stock drop zone present in the dialog", page.evaluate(
-            "() => !!document.querySelector('.q-dialog .stock-drop-zone')"),
+        check("loose-spares card present as drop target", page.evaluate(
+            "() => !!document.querySelector("
+            "'.rack-equip .stock-card-loose.stock-drop-target')"),
             True)
 
-        # synthetic DnD: dragstart on the block, drop on the stock zone
+        # synthetic DnD: dragstart on the block, drop on the loose card
         page.evaluate("""() => {
             const block = [...document.querySelectorAll(
-                '.q-dialog div[data-u-start]')]
+                '.plan-space .rack-equip div[data-u-start]')]
                 .find(b => b.innerText.includes('zz-unrack'));
             block.dispatchEvent(new Event('dragstart', {bubbles: true}));
-            const zone = document.querySelector(
-                '.q-dialog .stock-drop-zone');
-            zone.dispatchEvent(new Event('dragover', {bubbles: true,
+            const card = document.querySelector(
+                '.rack-equip .stock-card-loose');
+            card.dispatchEvent(new Event('dragover', {bubbles: true,
                                                       cancelable: true}));
-            zone.dispatchEvent(new Event('drop', {bubbles: true,
+            card.dispatchEvent(new Event('drop', {bubbles: true,
                                                   cancelable: true}));
         }""")
         time.sleep(2.5)
@@ -104,35 +96,38 @@ def test(page, errors) -> None:
         toast = page.evaluate("""() => [...document.querySelectorAll('.toast')]
             .some(x => x.innerText.includes('déracké'))""")
         check("localized 'unracked' toast", toast, True)
-        chip = page.evaluate("""() => {
-            const z = document.querySelector('.q-dialog .stock-drop-zone');
+        row = page.evaluate("""() => {
+            const z = document.querySelector(
+                '.plan-space .rack-equip .stock-cards');
             return z ? z.innerText.includes('zz-unrack') : false;
         }""")
-        check("chip back in the stock zone", chip, True)
+        check("device row back in the stock cards", row, True)
         block2 = page.evaluate("""() => {
             const blocks = [...document.querySelectorAll(
-                '.q-dialog div[draggable="true"]')];
-            return blocks.some(b => b.innerText.includes('zz-unrack')
-                                   && /U\\d+-\\d+/.test(b.innerText));
+                '.plan-space .rack-equip div[data-u-start]')];
+            return blocks.some(b => b.innerText.includes('zz-unrack'));
         }""")
         check("block gone from the elevation", block2, False)
 
-        # negative: dragging a STOCK chip onto the stock zone is a no-op
+        # negative: dragging a stock row back onto the LOOSE card is a
+        # no-op (it is already loose — same target)
         page.evaluate("""() => {
-            const chip = [...document.querySelectorAll(
-                '.q-dialog .stock-drop-zone div[draggable="true"]')]
-                .find(b => b.innerText.includes('zz-unrack'));
-            if (chip) chip.dispatchEvent(
+            const tr = [...document.querySelectorAll(
+                '.rack-equip .stock-cards tbody tr:has(.dcim-drag-dev)')]
+                .find(r => r.textContent.includes('zz-unrack'));
+            // the dragstart listener lives on the draggable CELL (q-td)
+            const cell = tr && tr.querySelector('td.dcim-drag-dev');
+            if (cell) cell.dispatchEvent(
                 new Event('dragstart', {bubbles: true}));
-            const zone = document.querySelector(
-                '.q-dialog .stock-drop-zone');
-            zone.dispatchEvent(new Event('drop', {bubbles: true,
+            const card = document.querySelector(
+                '.rack-equip .stock-card-loose');
+            card.dispatchEvent(new Event('drop', {bubbles: true,
                                                   cancelable: true}));
         }""")
         time.sleep(2.0)
         d2 = api("GET", f"/dcim/devices/{dev['id']}", tok=tok)
-        check("stock chip dropped on stock: still unracked, no error",
-              (d2["rack_id"], d2["status"]), (None, "stock"))
+        check("stock row dropped on the loose card: still unracked, "
+              "no error", (d2["rack_id"], d2["status"]), (None, "stock"))
 
         check("no JS page errors", errors == [])
     finally:

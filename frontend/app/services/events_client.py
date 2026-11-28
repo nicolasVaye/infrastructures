@@ -65,7 +65,9 @@ def handle_event(evt: dict) -> None:
         # a disconnection longer than the replay window.
         for key in ('sessions_refresh_counter', 'jobs_refresh_counter',
                     'schedules_refresh_counter', 'dcim_refresh_counter',
-                    'vault_refresh_counter'):
+                    'vault_refresh_counter', 'workers_refresh_counter',
+                    'job_secrets_refresh_counter', 'job_sources_refresh_counter',
+                    'alerts_refresh_counter'):
             storage[key] = storage.get(key, 0) + 1
 
     elif etype == 'user_updated':
@@ -127,6 +129,33 @@ def handle_event(evt: dict) -> None:
         if evt.get('user_id') == storage.get('user_id'):
             counter = storage.get('vault_refresh_counter', 0)
             storage['vault_refresh_counter'] = counter + 1
+
+    elif etype == 'workers_changed':
+        # A worker logged in/out, was revoked, or its state flipped: the
+        # /workers admin page refreshes from this counter.
+        storage['workers_refresh_counter'] = storage.get('workers_refresh_counter', 0) + 1
+
+    elif etype == 'job_secrets_changed':
+        # Job secret vault or link matrix changed (possibly from another
+        # admin browser): the /job-secrets page refreshes.
+        storage['job_secrets_refresh_counter'] = storage.get('job_secrets_refresh_counter', 0) + 1
+
+    elif etype == 'job_sources_changed':
+        # Git sources or the job_types registry changed: /job-sources refreshes.
+        storage['job_sources_refresh_counter'] = storage.get('job_sources_refresh_counter', 0) + 1
+
+    elif etype == 'alert':
+        # D11 notification module: real-time alert (worker stale, lease
+        # expired, source mismatch, secret delivery denied...). Surface as
+        # a toast; the audit trail keeps the durable record.
+        storage['alerts_refresh_counter'] = storage.get('alerts_refresh_counter', 0) + 1
+        try:
+            from components.notifications import notify
+            severity = evt.get('severity') or 'warning'
+            ntype = {'error': 'negative', 'warning': 'warning'}.get(severity, 'info')
+            notify(str(evt.get('title') or evt.get('kind') or 'alert'), type=ntype)
+        except Exception:  # noqa: BLE001 — a toast must never break the drain
+            pass
 
     elif etype == 'app_settings_changed':
         # The admin uploaded or reset the application logo (possibly from

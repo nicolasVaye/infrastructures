@@ -80,6 +80,7 @@ from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
 
 from components.tree_table import tree_table
 from views.dcim import plan as dcim_plan
+from views.dcim import stock_cards as _stock_cards
 from views.dcim.common import (  # noqa: F401
     POLL_SECONDS, _MOVE_TOAST_ID, _SECTION_TITLES,
     _act, _api_error_toast, _badge, _call, _fetch,
@@ -154,73 +155,9 @@ if (!window.__mapSizeJs) {
 }
 """
 
-# Stock-view DnD (v7.65): device rows (.dcim-drag-dev, draggable) can be
-# dropped on the stock cards / per-stock sections (.stock-drop-target,
-# data-stock=<id>|"loose"). Delegated capture listeners, guarded once per
-# browser: dragstart remembers the drag (and setData — REQUIRED for
-# Firefox to start the drag at all), dragover rings the target under the
-# cursor green (.stock-hl), dragend clears. The drop itself is a NiceGUI
-# event on the target element (dragover.prevent + drop, see _drop_target).
-_STOCK_DND_JS = """
-if (!window.__stockDndJs) {
-  window.__stockDndJs = true;
-  document.addEventListener('dragstart', e => {
-    const el = e.target.closest ? e.target.closest('.dcim-drag-dev') : null;
-    window.__stockDrag = !!el;
-    if (el) document.body.classList.add('dcim-dragging');
-    if (el && e.dataTransfer) {
-      try {
-        e.dataTransfer.setData('text/plain', 'dcim-dev');
-        e.dataTransfer.effectAllowed = 'move';
-      } catch (_) {}
-    }
-  }, true);
-  document.addEventListener('dragend', () => {
-    window.__stockDrag = false;
-    document.body.classList.remove('dcim-dragging');
-    document.querySelectorAll('.stock-hl')
-      .forEach(x => x.classList.remove('stock-hl'));
-  }, true);
-  document.addEventListener('dragover', e => {
-    // the "move" drop effect drives the drag CURSOR icon (not the hand)
-    if (window.__stockDrag && e.dataTransfer) {
-      try { e.dataTransfer.dropEffect = 'move'; } catch (_) {}
-    }
-    document.querySelectorAll('.stock-hl')
-      .forEach(x => x.classList.remove('stock-hl'));
-    if (!window.__stockDrag) return;
-    const tgt = e.target.closest ? e.target.closest('.stock-drop-target') : null;
-    if (tgt) tgt.classList.add('stock-hl');
-  }, true);
-}
-"""
-
-# CSS for the stock-view DnD (added once per page build, like _PLAN_JS).
-# - drop target under a dragged device: clear GREEN OUTLINE (.stock-hl);
-#   no background — the cards carry an inline !important tint that wins.
-# - cursor: only DRAGGABLE rows show the grab hand; category rows keep the
-#   plain arrow (cursor is inherited — set it explicitly on the row div).
-# - while a drag is in progress the whole page switches to the grabbing
-#   cursor (body class, survives every Vue patch).
-_STOCK_DND_CSS = '''
-.stock-drop-target { border-radius: 6px; }
-.stock-drop-target.stock-hl {
-    box-shadow: inset 0 0 0 2px #22c55e !important;
-    outline: 2px solid #22c55e !important;
-    outline-offset: -2px;
-    position: relative;
-    z-index: 2;
-}
-.stock-cards .dcim-table tbody tr .row { cursor: default; }
-.stock-cards .dcim-table tbody tr .row.dcim-drag-dev { cursor: grab; }
-.stock-cards .dcim-table tbody tr .row.cursor-pointer { cursor: pointer; }
-body.dcim-dragging, body.dcim-dragging * { cursor: grabbing !important; }
-'''
-
-
 # ================================================================== sites
 def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
-              _rack_visual, _site_label, _dialog_scope, admin, cache,
+              _rack_equip, _site_label, _dialog_scope, admin, cache,
               refreshers, state) -> None:
     def _site_dialog(site: dict | None) -> None:
         """Add/edit dialog — a site is a pure LOGICAL GROUP (v8.24):
@@ -755,7 +692,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         m = app.storage.user.get(f'dcim-mode-{kind}')
         if m is None:
             m = app.storage.user.get('dcim-middle-mode', default)
-        return m if m in ('map', 'plan', 'stock') else default
+        return m if m in ('map', 'plan', 'stock', 'equip') else default
 
     def _select_room(room_id, fly: bool = True,
                      mode: str | None = None, kind: str = 'room') -> None:
@@ -785,8 +722,10 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         state['selected_stock'] = None
         # Selecting a ROOM restores the last USER-CHOSEN mode for this
         # selection kind instead of resetting the pane on every click.
-        _m = mode or _pref_mode(kind, 'plan')
-        if _m == 'stock':
+        # v8.x: a RACK defaults to 'equip' (the rack view lives in the
+        # middle pane now, not in a dialog); a plain room keeps 'plan'.
+        _m = mode or _pref_mode(kind, 'equip' if kind == 'rack' else 'plan')
+        if _m == 'stock' or (_m == 'equip' and kind != 'rack'):
             _m = 'plan'
         state['middle_mode'] = _m
         persist_dcim_state(state)
@@ -1816,6 +1755,8 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             plan['room_plan'].refresh()
         elif state.get('middle_mode') == 'stock':
             stock_view.refresh()
+        elif state.get('middle_mode') == 'equip':
+            equip_view.refresh()
 
     @ui.refreshable
     def sites_table() -> None:
@@ -2057,7 +1998,8 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             if stock is not None:
                 _stock_props_card(stock)
                 return
-        if state.get('middle_mode') == 'plan' \
+        # v8.x: the rack props card shows in 'plan' AND 'equip' mode
+        if state.get('middle_mode') in ('plan', 'equip') \
                 and state.get('selected_room') is not None:
             room = next((r for r in (cache['rooms'] or [])
                          if r['id'] == state['selected_room']), None)
@@ -2386,7 +2328,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
 
     plan = dcim_plan.build_plan(
         _add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
-        _rack_visual, _site_label, admin, cache, refreshers, state,
+        _site_label, admin, cache, refreshers, state,
         refresh_others=_refresh_plan_side)
 
     @ui.refreshable
@@ -2431,308 +2373,136 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 notify(t('dcim.saved'), type='positive')
                 stock_view.refresh()
 
-        with ui.column().classes('w-full gap-2 stock-scroll stock-cards') \
-                .style('flex:1 1 auto;min-height:0;overflow-y:auto;'):
-            # Shared tree-table machinery for the cards below (v7.65):
-            # EVERY card shows its equipment CONTENT as a table — flat
-            # rows grouped by device category (foldable), exactly like the
-            # loose-spares tree.
-            collapsed_cats = state.setdefault('collapsed_stock_cats', set())
-            _COLS = [
-                {'name': 'name', 'label': t('dcim.col.name'), 'field': 'name',
-                 'align': 'left'},
-                {'name': 'info', 'label': t('dcim.col.model'), 'field': 'info',
-                 'align': 'left', 'headerStyle': 'width: 45%'},
-                {'name': 'actions', 'label': '', 'field': 'actions',
-                 'align': 'right'},
-            ]
+        def _on_addstock(row: dict) -> None:
+            # the "+" button: move the device INTO the selected stock
+            # (works from the loose card AND from an other-stock row)
+            d = next((x for x in devices
+                      if x['id'] == row.get('dev_id')), None)
+            if d is not None:
+                _add_to_stock(d)
 
-            def _evt_row(e) -> dict:
-                args = e.args
-                if isinstance(args, dict):
-                    return (args.get('row')
-                            if isinstance(args.get('row'), dict) else args)
-                if (isinstance(args, list) and len(args) >= 2
-                        and isinstance(args[1], dict)):
-                    return args[1]
-                return {}
+        def _on_remstock(row: dict) -> None:
+            d = next((x for x in in_stock
+                      if x['id'] == row.get('dev_id')), None)
+            if d is not None:
+                _remove_from_stock(d)
 
-            def _toggle_cat(e) -> None:
-                # a CATEGORY row click folds/unfolds it (rowClick too)
-                row = _evt_row(e)
-                if row.get('kind') != 'cat':
-                    return
-                cat = row.get('cat')
-                if cat in collapsed_cats:
-                    collapsed_cats.discard(cat)
-                else:
-                    collapsed_cats.add(cat)
+        def _on_devdrag(row: dict) -> None:
+            state['drag_dev'] = row.get('dev_id')
+
+        def _drop_dev(sid) -> None:
+            """DnD drop of a device row on a stock card/table
+            (data-stock=<id> or "loose"): PATCH stock_id (None = loose
+            spare). The backend re-checks the same-site rule (409 ->
+            error toast, view unchanged). Dropping back on the ORIGIN
+            (same stock_id) is a NO-OP: no PATCH, no success toast."""
+            did = state.pop('drag_dev', None)
+            if did is None:
+                return
+            d = next((x for x in devices if x['id'] == did), None)
+            if d is None:
+                return
+            new_sid = None if sid == 'loose' else int(sid)
+            if d.get('stock_id') == new_sid:
+                return  # dropped where it already was: nothing to move
+            if _call('patch', f"/dcim/devices/{did}",
+                     json={'stock_id': new_sid}):
+                push_edit('patch', f"/dcim/devices/{did}",
+                          {'stock_id': d.get('stock_id')})
+                notify(t('dcim.drag.moved'), type='positive')
                 stock_view.refresh()
 
-            def _dev_info(d: dict) -> str:
-                m = models.get(d.get('device_model_id'), {})
-                info = (f"{m.get('brand', '')} "
-                        f"{m.get('model_name', '')}").strip()
-                if m.get('height_u'):
-                    info = f"{info} · {m['height_u']}U".strip(' ·')
-                return info
+        with ui.column().classes('w-full gap-2 stock-scroll stock-cards') \
+                .style('flex:1 1 auto;min-height:0;overflow-y:auto;'):
+            # v8.x: the THREE stock cards are rendered by the SHARED
+            # stock_cards module — the SAME representation as the EQUIP
+            # pane (rack view). The search field sits OUTSIDE the cards'
+            # refreshable so typing keeps the focus; it filters the
+            # device rows of all three cards (state['stock_view_q']).
+            _cards_ref: dict = {}
 
-            def _cat_rows(devs: list, action: str | None) -> list:
-                """Flat tree rows for a device list: one foldable category
-                row per category, its devices indented beneath."""
-                by_cat: dict = {}
-                for d in devs:
-                    by_cat.setdefault(d.get('category') or 'other',
-                                      []).append(d)
-                order = [c for c in _CATEGORIES if c in by_cat] \
-                    + sorted(c for c in by_cat if c not in _CATEGORIES)
-                rows = []
-                for cat in order:
-                    items = sorted(by_cat[cat], key=lambda d: (
-                        d.get('hostname') or d.get('serial') or ''))
-                    cat_key, cat_icon = _CATEGORIES.get(
-                        cat, ('dcim.cat.other', 'widgets'))
-                    expanded = cat not in collapsed_cats
-                    rows.append({
-                        'uid': f'cat-{cat}', 'kind': 'cat', 'cat': cat,
-                        'name': t(cat_key),
-                        'icon_html': ('<i class="material-icons" '
-                                      'style="font-size:1rem">' + cat_icon
-                                      + '</i>'),
-                        'has_children': True, 'expanded': expanded,
-                        'chevron': 'before', 'indent': 0,
-                        'name_class': 'font-semi text-sm',
-                        'info': str(len(items)),
-                        'actions': [],
-                    })
-                    if not expanded:
-                        continue
-                    for d in items:
-                        act = []
-                        if admin and action == 'addstock':
-                            act = [{'event': 'addstock', 'icon': 'add',
-                                    'color': 'positive',
-                                    'tip': t('dcim.stock.add_to')}]
-                        elif admin and action == 'remstock':
-                            act = [{'event': 'remstock', 'icon': 'remove',
-                                    'color': 'negative',
-                                    'tip': t('dcim.stock.remove')}]
-                        rows.append({
-                            'uid': f"dev-{d['id']}", 'kind': 'dev',
-                            'dev_id': d['id'],
-                            'name': (d.get('hostname') or d.get('serial')
-                                     or f"#{d['id']}"),
-                            'indent': 22,
-                            'info': _dev_info(d),
-                            'actions': act,
-                            # v7.65: device rows are DRAGGABLE (admin) onto
-                            # the stock cards / sections (drop targets)
-                            'draggable': bool(admin),
-                            'row_class': 'dcim-drag-dev' if admin else '',
-                        })
-                return rows
+            def _on_search() -> None:
+                if _cards_ref.get('refresh'):
+                    _cards_ref['refresh']()
 
-            def _on_addstock(e) -> None:
-                # the "+" button: move the device INTO the selected stock
-                # (works from the loose card AND from an other-stock row)
-                row = _evt_row(e)
-                d = next((x for x in devices
-                          if x['id'] == row.get('dev_id')), None)
-                if d is not None:
-                    _add_to_stock(d)
+            _stock_cards.search_input(state, 'stock_view_q',
+                                      on_change=_on_search)
 
-            def _on_remstock(e) -> None:
-                row = _evt_row(e)
-                d = next((x for x in in_stock
-                          if x['id'] == row.get('dev_id')), None)
-                if d is not None:
-                    _remove_from_stock(d)
-
-            def _on_devdrag(e) -> None:
-                state['drag_dev'] = _evt_row(e).get('dev_id')
-
-            def _drop_dev(sid) -> None:
-                """DnD drop of a device row on a stock card/table
-                (data-stock=<id> or "loose"): PATCH stock_id (None = loose
-                spare). The backend re-checks the same-site rule (409 ->
-                error toast, view unchanged). Dropping back on the ORIGIN
-                (same stock_id) is a NO-OP: no PATCH, no success toast."""
-                did = state.pop('drag_dev', None)
-                if did is None:
-                    return
-                d = next((x for x in devices if x['id'] == did), None)
-                if d is None:
-                    return
-                new_sid = None if sid == 'loose' else int(sid)
-                if d.get('stock_id') == new_sid:
-                    return  # dropped where it already was: nothing to move
-                if _call('patch', f"/dcim/devices/{did}",
-                         json={'stock_id': new_sid}):
-                    push_edit('patch', f"/dcim/devices/{did}",
-                              {'stock_id': d.get('stock_id')})
-                    notify(t('dcim.drag.moved'), type='positive')
-                    stock_view.refresh()
-
-            def _drop_target(el, sid) -> None:
-                """Make a card/section a drop target for dragged device
-                rows (admin only)."""
-                if admin:
-                    el.classes('stock-drop-target') \
-                        .props(f'data-stock="{sid}"')
-                    el.on('dragover.prevent', lambda: None)
-                    el.on('drop', lambda _s=sid: _drop_dev(_s))
-
-            def _dev_tree(devs: list, action: str | None, css: str) -> None:
-                tbl = tree_table(_cat_rows(devs, action), _COLS,
-                                 handlers={'toggle': _toggle_cat,
-                                           'rowClick': _toggle_cat,
-                                           'addstock': _on_addstock,
-                                           'remstock': _on_remstock,
-                                           'rowdragstart': _on_devdrag},
-                                 css_classes=f'w-full dcim-table {css}')
-                tbl.add_slot('body-cell-actions', _TREE_ACTIONS_SLOT)
-
-            # THREE CARDS, ALWAYS rendered (even when empty). Each card
-            # carries its TITLE INSIDE (v7.65) — the green one shows the
-            # stock name + count badge + room + site, exactly like the
-            # other two cards show their section title. Card tints = the
-            # treeview row-selection colors: own stock = stock-row green,
-            # other stocks of the site = site-row blue, loose spares =
-            # amber. The inline !important is needed: .card sets
-            # background with !important.
-            with ui.element('div').classes('card p-3 w-full stock-card-in') \
-                    .style(f'background:{STOCK_SEL_TINT} !important;') as in_card:
-                with ui.row().classes('items-center gap-2'):
-                    ui.html(_STOCK_LABEL_ICON) \
-                        .style('display:inline-flex;line-height:0;')
-                    ui.label(stock['name']).classes('card-title')
-                    _badge(t('dcim.stock.count').format(
-                        n=stock.get('device_count', len(in_stock))),
-                        'badge-success')
-                    if room:
-                        ui.label(f"{room['name']} · "
-                                 f"{_site_label(room['site_id'])}") \
-                            .classes('text-xs text-muted')
-                if not in_stock:
-                    ui.label(t('dcim.stock.view.empty')) \
-                        .classes('text-xs text-muted')
-                else:
-                    # the stock's CONTENT as a category-grouped table
-                    _dev_tree(in_stock, 'remstock', 'dcim-stock-in')
-            # DnD: dropping a device row on this card moves it INTO this stock
-            _drop_target(in_card, stock['id'])
-            # The OTHER stocks of the same SITE (v7.65), tinted like a
-            # selected SITE row: one TABLE SECTION per stock — a clickable
-            # stock row (selects it) with its devices indented beneath.
-            all_stocks = _fetch_cached(cache, '/dcim/stocks') or []
-            room_site = {r['id']: r.get('site_id')
-                         for r in (cache['rooms'] or [])}
-            site_id = room.get('site_id') if room else None
-            other_stocks = sorted(
-                (s for s in all_stocks
-                 if s['id'] != stock['id'] and site_id is not None
-                 and room_site.get(s.get('room_id')) == site_id),
-                key=lambda s: (s.get('name') or ''))
-            with ui.element('div').classes(
-                    'card p-3 w-full stock-card-others') \
-                    .style(f'background:{SITE_SEL_TINT} !important;'):
-                ui.label(t('dcim.stock.view.others')).classes('card-title')
-                if not other_stocks:
-                    ui.label(t('dcim.stock.view.others_empty')) \
-                        .classes('text-xs text-muted')
-                else:
-                    # ONE TABLE PER STOCK (v7.65): each stock gets its own
-                    # wrapped section — a DnD drop target (data-stock=<id>)
-                    # around a small tree table: a clickable stock row
-                    # (selects it) + its device rows ("+" = into the selected
-                    # stock, draggable themselves).
-                    for s in other_stocks:
-                        sroom = next((r for r in (cache['rooms'] or [])
-                                      if r['id'] == s.get('room_id')), None)
-                        sdevs = [d for d in devices
-                                 if d.get('stock_id') == s['id']]
-                        n = s.get('device_count', len(sdevs))
-                        cnt = t('dcim.stock.count').format(n=n)
-                        info = f"{sroom['name']} · {cnt}" if sroom else cnt
-                        with ui.element('div').classes(
-                                'w-full stock-other-wrap') \
-                                .style('margin-bottom:8px;') as swrap:
-                            orows = [{
-                                'uid': f"stock-{s['id']}", 'kind': 'stock',
-                                'stock_id': s['id'],
-                                'name': s.get('name') or f"#{s['id']}",
-                                'icon_html': ('<i class="material-icons" '
-                                              'style="font-size:1rem;'
-                                              'color:#16a34a">'
-                                              'inventory_2</i>'),
-                                'has_children': False, 'chevron': '',
-                                'indent': 0, 'name_class': 'font-semi text-sm',
-                                'info': info, 'actions': [],
-                                'row_class': 'cursor-pointer',
-                            }]
-                            for d in sorted(sdevs, key=lambda d: (
-                                    d.get('hostname') or d.get('serial')
-                                    or '')):
-                                act = ([{'event': 'addstock', 'icon': 'add',
-                                         'color': 'positive',
-                                         'tip': t('dcim.stock.add_to')}]
-                                       if admin else [])
-                                orows.append({
-                                    'uid': f"dev-{d['id']}", 'kind': 'sdev',
-                                    'dev_id': d['id'],
-                                    'name': (d.get('hostname')
-                                             or d.get('serial')
-                                             or f"#{d['id']}"),
-                                    'indent': 22,
-                                    'info': _dev_info(d),
-                                    'actions': act,
-                                    'draggable': bool(admin),
-                                    'row_class': ('dcim-drag-dev'
-                                                  if admin else ''),
-                                })
-
-                            def _others_click(e, _sid=s['id']) -> None:
-                                row = _evt_row(e)
-                                if row.get('kind') == 'stock':
-                                    _select_stock(_sid)
-
-                            otbl = tree_table(
-                                orows, _COLS,
-                                handlers={'rowClick': _others_click,
-                                          'rowdragstart': _on_devdrag,
-                                          'addstock': _on_addstock},
-                                css_classes='w-full dcim-table '
-                                            'dcim-stock-others')
-                            otbl.add_slot('body-cell-actions',
-                                          _TREE_ACTIONS_SLOT)
-                            # DnD: the TABLE ITSELF is the drop target (one
-                            # green outline PER TABLE, so the user aims at
-                            # the right stock) — dropping a device row here
-                            # moves it INTO this other stock
-                            _drop_target(otbl, s['id'])
-            # v7.65: the loose-spares card gets the SAME pastel amber as
-            # the loose zone of the rack-assignment dialog (LOOSE_ZONE_TINT
-            # in dcim_assets) — one zone, one color everywhere. The inline
-            # !important is needed: .card sets background with !important.
-            with ui.element('div').classes('card p-3 w-full stock-card-loose') \
-                    .style(f'background:{LOOSE_ZONE_TINT} !important;') as loose_card:
-                ui.label(t('dcim.stock.view.loose')).classes('card-title')
-                if not loose:
-                    ui.label(t('dcim.stock.view.loose_empty')) \
-                        .classes('text-xs text-muted')
-                else:
-                    # the loose spares as a category-grouped table, same
-                    # shape as the stock's own card
-                    _dev_tree(loose, 'addstock', 'dcim-stock-loose')
-            # DnD: dropping a device row here makes it a LOOSE spare
-            _drop_target(loose_card, 'loose')
-        # Re-apply this pane's scroll position after every rebuild
-        # (fold/unfold, SSE refresh) — see _TREE_SCROLL_JS.
-        ui.run_javascript(
-            'window.__dcimRestoreTreeScroll'
-            ' && window.__dcimRestoreTreeScroll()')
+            @ui.refreshable
+            def cards() -> None:
+                all_stocks = _fetch_cached(cache, '/dcim/stocks') or []
+                room_site = {r['id']: r.get('site_id')
+                             for r in (cache['rooms'] or [])}
+                site_id = room.get('site_id') if room else None
+                other_stocks = sorted(
+                    (s for s in all_stocks
+                     if s['id'] != stock['id'] and site_id is not None
+                     and room_site.get(s.get('room_id')) == site_id),
+                    key=lambda s: (s.get('name') or ''))
+                others = []
+                for s in other_stocks:
+                    sroom = next((r for r in (cache['rooms'] or [])
+                                  if r['id'] == s.get('room_id')), None)
+                    others.append({
+                        'stock': s,
+                        'devs': [d for d in devices
+                                 if d.get('stock_id') == s['id']],
+                        'action': 'addstock' if admin else None,
+                        'header': True, 'room': sroom})
+                _stock_cards.render_stock_cards(
+                    admin=admin, state=state, models=models,
+                    search_key='stock_view_q',
+                    collapsed_key='collapsed_stock_cats',
+                    own={'title': stock['name'],
+                         'icon': _STOCK_LABEL_ICON,
+                         'badge': t('dcim.stock.count').format(
+                             n=stock.get('device_count', len(in_stock))),
+                         'badge_cls': 'badge-success',
+                         'meta': (f"{room['name']} · "
+                                  f"{_site_label(room['site_id'])}")
+                                 if room else None,
+                         'sections': [{'stock': stock, 'devs': in_stock,
+                                       'action': ('remstock' if admin
+                                                  else None),
+                                       'header': False}],
+                         'empty_key': 'dcim.stock.view.empty',
+                         'drop': stock['id']},
+                    others=others,
+                    loose=loose,
+                    on_stock_click=_select_stock,
+                    on_addstock=_on_addstock,
+                    on_remstock=_on_remstock,
+                    on_devdrag=_on_devdrag,
+                    on_drop=_drop_dev,
+                    refresh=cards.refresh)
+            _cards_ref['refresh'] = cards.refresh
+            cards()
+            # Re-apply this pane's scroll position after every rebuild
+            # (fold/unfold, SSE refresh) — see _TREE_SCROLL_JS.
+            ui.run_javascript(
+                'window.__dcimRestoreTreeScroll'
+                ' && window.__dcimRestoreTreeScroll()')
 
     refreshers['stock'] = stock_view.refresh
+
+    @ui.refreshable
+    def equip_view() -> None:
+        """Middle pane in EQUIP mode (a rack row selected, v8.x): the rack's
+        front/rear elevations + the available-hardware stock zone — the
+        former assignment DIALOG content, rendered inline in the pane via
+        _rack_equip(rack) (rack_view.rack_visual with pane=True). The
+        props panel still shows the rack's fields on the right."""
+        rid = state.get('selected_rack')
+        racks = _fetch_cached(cache, '/dcim/racks') or []
+        rack = next((r for r in racks if r['id'] == rid), None)
+        if rack is None:
+            with ui.column().classes('w-full items-center py-10 gap-2'):
+                ui.icon('dns', size='1.6rem').classes('text-muted')
+                ui.label(t('dcim.props.none')).classes('text-sm text-muted')
+            return
+        _rack_equip(rack)
+
+    refreshers['equip'] = equip_view.refresh
 
     # Restore the persisted view state (selection + mode + tree folds)
     # so navigating away from /dcim/sites and back — or a reload — lands
@@ -2812,12 +2582,14 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 # by the matching treeview click (see _select_room /
                 # _select_stock). The legacy global key is mirrored too.
                 # The whole view state is ALSO mirrored (dcim-view).
-                if m in ('map', 'plan', 'stock'):
+                if m in ('map', 'plan', 'stock', 'equip'):
                     from core.database import set_ui_pref
                     kind = ('stock' if state.get('selected_stock') is not None
                             else 'rack' if state.get('selected_rack') is not None
                             else 'room')
-                    valid = ('map', 'stock') if kind == 'stock' else ('map', 'plan')
+                    valid = (('map', 'stock') if kind == 'stock'
+                             else ('map', 'plan', 'equip') if kind == 'rack'
+                             else ('map', 'plan'))
                     if m in valid:
                         set_ui_pref(f'dcim-mode-{kind}', m)
                         set_ui_pref('dcim-middle-mode', m)
@@ -2850,6 +2622,10 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                             modes['stock'] = t('dcim.middle.stock')
                         else:
                             modes['plan'] = t('dcim.middle.plan')
+                            # v8.x: with a RACK selected the pane can also show
+                            # the 'equip' view (the former assignment dialog)
+                            if state.get('selected_rack') is not None:
+                                modes['equip'] = t('dcim.middle.equip')
                         ui.toggle(modes,
                                   value=mode if mode in modes else 'map') \
                             .props('dense no-caps unelevated size=sm') \
@@ -2874,11 +2650,16 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                     mode = 'stock'
                 if mode == 'stock' and not stock_sel:
                     mode = 'plan' if state.get('selected_room') else 'map'
+                # v8.x: 'equip' needs a selected RACK, else fall back
+                if mode == 'equip' and state.get('selected_rack') is None:
+                    mode = 'plan' if state.get('selected_room') else 'map'
                 if mode == 'plan':
                     plan['room_plan']()  # renders a .room-plan-host flex
                     # column filling the middle pane (see plan.py)
                 elif mode == 'stock':
                     stock_view()
+                elif mode == 'equip':
+                    equip_view()
                 else:
                     sites_map()
             middle_toggle()
@@ -2899,9 +2680,9 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
     # visited /dcim/racks (the plan-specific listeners find no plan
     # elements and no-op).
     ui.run_javascript(_PLAN_JS)
-    # Stock-view DnD highlight (device rows -> stock cards/sections).
-    ui.run_javascript(_STOCK_DND_JS)
-    ui.add_css(_STOCK_DND_CSS)
+    # Stock-cards DnD highlight (device rows -> stock cards/sections),
+    # shared with the equip pane (assets live in stock_cards now).
+    _stock_cards.inject_stock_cards_assets()
     # Tree-table scroll recorder/restorer (see _keep_scroll): keeps the
     # selected row visible across table rebuilds.
     ui.run_javascript(_TREE_SCROLL_JS)

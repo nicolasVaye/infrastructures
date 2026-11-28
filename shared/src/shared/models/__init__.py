@@ -29,6 +29,14 @@ from shared.models.idp import (
 )
 from shared.models.jobs import (JobCreate, JobOut, JobStatusOut, ScheduleCreate,
                                 ScheduleOut, ScheduleUpdate)
+from shared.models.jobs_admin import (
+    AlertOut, JobClaimOut, JobCredentialOut, JobLogOut, JobSecretCreate,
+    JobSecretLinkIn, JobSecretLinkOut, JobSecretOut, JobSecretUpdate,
+    JobSourceCreate, JobSourceInfo, JobSourceOut, JobSourceUpdate,
+    JobTokenOut, JobTypeOut, JobTypeUpdate, JobResultIn, WorkerCreate,
+    WorkerCreatedOut, WorkerHeartbeatOut, WorkerLoginRequest, WorkerOut,
+    WorkerTokenOut, WorkerUpdate,
+)
 from shared.models.dcim import (
     AttachmentIn, AttachmentOut, DeviceCreate, DeviceModelCloneIn,
     DeviceModelCreate, DeviceModelOut, DeviceModelUpdate, DeviceOut, DeviceUpdate,
@@ -39,12 +47,36 @@ from shared.models.dcim import (
 )
 
 __all__ = [
+    "AlertOut",
     "AttachmentIn",
     "ElevationStatus",
     "TwoFACode",
     "TwoFASetupOut",
     "AttachmentOut",
     "AuditOut",
+    "JobClaimOut",
+    "JobCredentialOut",
+    "JobLogOut",
+    "JobResultIn",
+    "JobSecretCreate",
+    "JobSecretLinkIn",
+    "JobSecretLinkOut",
+    "JobSecretOut",
+    "JobSecretUpdate",
+    "JobSourceCreate",
+    "JobSourceInfo",
+    "JobSourceOut",
+    "JobSourceUpdate",
+    "JobTokenOut",
+    "JobTypeOut",
+    "JobTypeUpdate",
+    "WorkerCreate",
+    "WorkerCreatedOut",
+    "WorkerHeartbeatOut",
+    "WorkerLoginRequest",
+    "WorkerOut",
+    "WorkerTokenOut",
+    "WorkerUpdate",
     "DeviceCreate",
     "DeviceModelCloneIn",
     "DeviceModelCreate",

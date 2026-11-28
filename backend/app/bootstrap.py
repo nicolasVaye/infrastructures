@@ -11,9 +11,10 @@ import logging
 
 from sqlalchemy import select, text
 
-from app.core.db import (Base, RoleRecord, ScheduleRecord, UserRecord, get_engine,
+from app.core.db import (Base, JobTypeRecord, RoleRecord, ScheduleRecord,
+                         UserRecord, WorkerRecord, get_engine,
                          get_session_factory)
-from app.core.security import hash_password
+from app.core.security import hash_password, token_hash
 from app.core.config import get_settings
 from shared.enums import UserRole
 
@@ -23,6 +24,16 @@ _SEED_ROLES = [
     (UserRole.ADMIN.value, "Full administration"),
     (UserRole.OPERATOR.value, "Can submit and manage jobs"),
     (UserRole.USER.value, "Read-only dashboard access"),
+]
+
+# Reference job types, seeded idempotently (admin-tunable via /job-types).
+# maintenance.cleanup_sessions runs close to the data (the worker calls it
+# through the API); demo.sleep is the in-process reference handler.
+_SEED_JOB_TYPES = [
+    ("demo.sleep", "Demo sleep job (reference handler)", 900, 0, False),
+    ("maintenance.cleanup_sessions",
+     "Nightly purge of dead sessions, expired job tokens and old job logs",
+     3600, 0, True),
 ]
 
 
@@ -75,11 +86,14 @@ _WEAK_SECRETS = {
 def validate_runtime_secrets() -> None:
     """Refuse to start with default/weak secrets (fail-fast).
 
-    Covers JWT_SECRET and the seed admin password: booting a production
-    deployment with credentials that ship in the public docker-compose.yaml
-    is the single most dangerous misconfiguration, so every process (API,
-    worker, scheduler) checks this via ensure_schema and dies loudly instead.
-    Throw-away local environments can opt out with INSECURE_DEV=1.
+    Covers JWT_SECRET, the seed admin password, the dedicated JOB_TOKEN_SECRET
+    (job JWTs must never share a key with human/worker tokens — a weak one
+    lets anyone forge a delivery credential) and VAULT_MASTER_KEY (the vault
+    master key must be a well-formed 32-byte base64 value when set explicitly).
+    Booting a production deployment with credentials that ship in the public
+    docker-compose.yaml is the single most dangerous misconfiguration, so
+    every process (API, scheduler) checks this via ensure_schema and dies
+    loudly instead. Throw-away local environments opt out with INSECURE_DEV=1.
     """
     import os
     settings = get_settings()
@@ -99,6 +113,32 @@ def validate_runtime_secrets() -> None:
             "compose file could take over the bootstrap admin. Set a strong "
             "SEED_ADMIN_PASSWORD, or export INSECURE_DEV=1 for local dev."
         )
+    job_secret = settings.job_token_secret.strip()
+    if not job_secret:
+        raise RuntimeError(
+            "Refusing to start: JOB_TOKEN_SECRET is not set. Job tokens sign "
+            "the one-shot credential delivery to workers and MUST use a "
+            "dedicated strong key (>= 32 chars). Set JOB_TOKEN_SECRET, or "
+            "export INSECURE_DEV=1 only for throw-away local development."
+        )
+    if job_secret.lower() in _WEAK_SECRETS or len(job_secret) < 32:
+        raise RuntimeError(
+            "Refusing to start: JOB_TOKEN_SECRET is a known default or too weak "
+            f"(< 32 chars, got {len(job_secret)}). Set a strong JOB_TOKEN_SECRET."
+        )
+    if settings.vault_master_key:
+        import base64
+        try:
+            key = base64.b64decode(settings.vault_master_key)
+            ok = len(key) == 32
+        except Exception:
+            ok = False
+        if not ok:
+            raise RuntimeError(
+                "Refusing to start: VAULT_MASTER_KEY is set but is not valid "
+                "base64 decoding to 32 bytes. Generate one with: "
+                "`head -c 32 /dev/urandom | base64`."
+            )
 
 
 async def ensure_schema() -> None:
@@ -186,4 +226,39 @@ async def ensure_schema() -> None:
             ))
             logger.warning("Seeded default admin (%s/%s); change the password.",
                            settings.seed_admin_username, settings.seed_admin_password)
+
+        # Job type registry (per-type max duration / redelivery / idempotent).
+        for job_type, description, max_dur, redeliver, idempotent in _SEED_JOB_TYPES:
+            exists = (await session.scalars(
+                select(JobTypeRecord).where(JobTypeRecord.job_type == job_type)
+            )).first()
+            if exists is None:
+                session.add(JobTypeRecord(
+                    job_type=job_type, description=description,
+                    max_duration_seconds=max_dur,
+                    redelivery_window_seconds=redeliver, idempotent=idempotent))
+
+        # Optional seed worker for the `local-worker` compose profile / CI:
+        # when SEED_WORKER_API_KEY is set, ensure the named worker exists with
+        # that key (only the sha256 hash is stored; the clear key lives in the
+        # worker's environment only).
+        if settings.seed_worker_api_key:
+            worker = (await session.scalars(
+                select(WorkerRecord).where(
+                    WorkerRecord.name == settings.seed_worker_name)
+            )).first()
+            key_hash = token_hash(settings.seed_worker_api_key)
+            if worker is None:
+                session.add(WorkerRecord(
+                    name=settings.seed_worker_name,
+                    label="Seeded local dev worker",
+                    cidr_allowlist=["10.0.0.0/8", "172.16.0.0/12",
+                                     "192.168.0.0/16", "127.0.0.0/8", "::/0"],
+                    api_key_hash=key_hash, is_active=True))
+                logger.info("Seeded worker %r (api key from SEED_WORKER_API_KEY).",
+                            settings.seed_worker_name)
+            elif worker.api_key_hash != key_hash:
+                worker.api_key_hash = key_hash
+                logger.info("Updated seeded worker %r api key hash.",
+                            settings.seed_worker_name)
         await session.commit()

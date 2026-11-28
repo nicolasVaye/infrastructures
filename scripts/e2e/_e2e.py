@@ -209,6 +209,33 @@ def click_tree_row(page, text: str, settle: float = 2.0,
     return bool(clicked)
 
 
+def open_equip(page, room_name: str, rack_name: str,
+               wait: float = 15.0, settle: float = 2.5) -> bool:
+    """v8.x: open the 'equip' middle-pane mode for a rack — select the room
+    then the rack row in the /dcim/sites tree, then click the 'Équiper'
+    segment of the Carte/Plan/Équiper toggle (the suite fixture keeps
+    dcim-mode-rack='plan', so the rack row click lands in PLAN; the toggle
+    switches to the pane view). Waits for .plan-space .rack-equip."""
+    nav(page, "/dcim/sites")
+    click_tree_row(page, room_name, wait=wait)
+    ok = click_tree_row(page, rack_name, wait=wait)
+    page.evaluate("""() => {
+        const b = [...document.querySelectorAll(
+            '.plan-space .q-btn-toggle .q-btn')]
+            .find(x => /Équiper|Equip/.test(x.textContent));
+        if (b) b.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+    }""")
+    try:
+        page.wait_for_function(
+            "() => !!document.querySelector('.plan-space .rack-equip')",
+            timeout=10000)
+    except Exception:
+        pass
+    time.sleep(settle)
+    return bool(ok) and bool(page.evaluate(
+        "() => !!document.querySelector('.plan-space .rack-equip')"))
+
+
 def room_with_dims(tok) -> dict:
     """A room with a 2D plan — the seed's fixture NAME is not hardcoded
     (a dev database may rename 'Salle A1'; the CI seed creates it as-is

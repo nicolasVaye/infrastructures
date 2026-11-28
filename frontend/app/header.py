@@ -265,6 +265,10 @@ def frame(title: str, version: str, get_logo_func=None):
             from models.enums import UserRole as _Role
             if app.storage.user.get('role') == _Role.ADMIN.value:
                 add_nav_item('/jobs', 'list_alt', 'nav.jobs', ['/jobs'])
+                # Jobs scheduling platform (workers, job secret vault, git sources)
+                add_nav_item('/workers', 'dns', 'nav.workers', ['/workers'])
+                add_nav_item('/job-secrets', 'key', 'nav.job_secrets', ['/job-secrets'])
+                add_nav_item('/job-sources', 'code', 'nav.job_sources', ['/job-sources'])
             # TEMPORARY: 8 dummy links (blank sub-pages) to stress-test the
             # sidebar scrolling on short viewports. Remove together with
             # views/demo_content.py and the /demo-* routes in main.py.

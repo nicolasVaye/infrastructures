@@ -36,7 +36,8 @@ from views._common import page_header, safe_auto_refresh
 from views.dcim import (common as dcim_common,  # noqa: F401
                         devices as dcim_devices, models as dcim_models,
                         rack_view as dcim_rack_view,
-                        sites as dcim_sites)
+                        sites as dcim_sites,
+                        stock_cards as dcim_stock_cards)
 from views.dcim.common import (  # noqa: F401
     POLL_SECONDS, _MOVE_TOAST_ID, _SECTION_TITLES,
     _act, _api_error_toast, _bump_fetch_epoch, _badge, _call, _fetch,
@@ -171,7 +172,18 @@ def content(page: str = 'overview') -> None:
     import functools as _ft
 
     _rack_visual = _ft.partial(dcim_rack_view.rack_visual, _dialog_scope,
-                               dcim_rack_view._rack_dialog, admin, cache)
+                               dcim_rack_view._rack_dialog, admin, cache,
+                               state=state)
+    # v8.x 'equip' mode: the SAME rack view rendered INLINE in the /dcim/sites
+    # middle pane (pane=True) when a rack row is selected — no dialog.
+    _rack_equip = _ft.partial(dcim_rack_view.rack_visual, None, None,
+                              admin, cache, pane=True, state=state)
+    # CSS + delegated DnD JS of the rack view, injected ONCE per page build
+    # (the equip pane refreshes on every SSE — assets must not accumulate).
+    dcim_rack_view.inject_rack_view_assets()
+    # v8.x: the stock-cards DnD assets (row cursors, drag highlight) are
+    # shared by the /dcim/sites panes AND the overview rack dialog
+    dcim_stock_cards.inject_stock_cards_assets()
     _add_rack_partial = _ft.partial(dcim_rack_view._add_rack_dialog,
                                      _site_label, cache, state)
 
@@ -423,7 +435,7 @@ def content(page: str = 'overview') -> None:
         # v8: /dcim/racks is merged INTO /dcim/sites — selecting a room
         # switches the middle pane to the 2D room plan (Carte/Plan toggle).
         dcim_sites.sites_tab(_add_rack_partial, _delete_guarded_flow,
-                             _delete_room_flow, _rack_visual, _site_label,
+                             _delete_room_flow, _rack_equip, _site_label,
                              _dialog_scope, admin, cache, refreshers, state)
     elif page == 'devices':
         dcim_devices.devices_tab(_attachments_dialog, _dialog_scope, admin,

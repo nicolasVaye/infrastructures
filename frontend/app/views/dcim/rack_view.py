@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import math
 from pathlib import Path
 
@@ -25,7 +24,6 @@ from views._common import page_header, safe_auto_refresh
 from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
     _ACTIONS_SLOT,
     _ARROWS_ONLY,
-    _CATEGORIES,
     _CIRCLE_PX,
     _CLICK_PX,
     _CLUSTER_PX,
@@ -49,6 +47,7 @@ from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
     _SITE_LABEL_ICON,
     _SITE_MOVING,
     _SITE_PIN,
+    _STOCK_LABEL_ICON,
     _TREE_ACTIONS_SLOT,
     _cluster_layout,
     _dist_m,
@@ -66,9 +65,9 @@ from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
     _reverse_geocode,
     _search_marker,
     _zoom_for_hit,
-    LOOSE_ZONE_TINT,
 )
 
+from views.dcim import stock_cards as _stock_cards
 from views.dcim.common import (  # noqa: F401
     POLL_SECONDS, _MOVE_TOAST_ID, _SECTION_TITLES,
     _act, _api_error_toast, _badge, _call, _fetch,
@@ -78,148 +77,200 @@ from views.dcim.common import (  # noqa: F401
 from views.dcim.undo import push_edit, push_remove
 
 # ================================================================== racks
+
+def inject_rack_view_assets() -> None:
+    """One-time-per-page injection of the rack-view CSS + the delegated
+    DnD JS, shared by the overview dialog and the /dcim/sites 'equip'
+    middle pane. Called once from dcim_content at page build (the pane
+    refreshes often — the assets must NOT be re-added per refresh)."""
+    ui.add_css('''
+.rack-u-slot:hover, .rack-u-slot.rack-u-hl {
+box-shadow: inset 0 0 0 2px #22c55e !important;
+border-color: #22c55e !important;
+background: rgba(34, 197, 94, 0.14) !important;
+position: relative;
+z-index: 2;
+}
+/* overlapping footprint: RED (the backend would 409) — slots AND the
+   racked blocks it intersects */
+.rack-u-bad {
+box-shadow: inset 0 0 0 3px #ef4444 !important;
+border-color: #ef4444 !important;
+position: relative;
+z-index: 2;
+}
+.rack-u-slot.rack-u-bad {
+background: rgba(239, 68, 68, 0.16) !important;
+}
+.rack-u-gutter {
+user-select: none;
+}
+/* stock drop targets (right panel): GREEN outline while a device is
+   dragged over a valid stock group / the loose area */
+.stock-drop-target {
+border-radius: 6px;
+}
+.stock-drop-target.stock-hl {
+box-shadow: inset 0 0 0 2px #22c55e !important;
+background: rgba(34, 197, 94, 0.14) !important;
+position: relative;
+z-index: 2;
+}
+.stock-drop-target.stock-bad {
+box-shadow: inset 0 0 0 3px #ef4444 !important;
+position: relative;
+z-index: 2;
+}
+    ''')
+    ui.run_javascript('''
+if (!window.__rackDndHl) {
+  window.__rackDndHl = true;
+  document.addEventListener('dragstart', e => {
+const el = e.target.closest ? e.target.closest('[data-rack-h]') : null;
+window.__rackDragH = el ? (parseInt(el.getAttribute('data-rack-h')) || 1) : 0;
+  }, true);
+  document.addEventListener('dragend', () => {
+window.__rackDragH = 0;
+document.querySelectorAll(
+  '.rack-u-hl, .rack-u-bad, .stock-hl, .stock-bad')
+  .forEach(x => x.classList.remove(
+    'rack-u-hl', 'rack-u-bad', 'stock-hl', 'stock-bad'));
+  }, true);
+  document.addEventListener('dragover', e => {
+document.querySelectorAll(
+  '.rack-u-hl, .rack-u-bad, .stock-hl, .stock-bad')
+  .forEach(x => x.classList.remove(
+    'rack-u-hl', 'rack-u-bad', 'stock-hl', 'stock-bad'));
+const h = window.__rackDragH || 0;
+// stock drop target under the cursor (a named stock group or the
+// loose area): GREEN while a device is dragged — every stock shown
+// in this zone satisfies the same-site rule, so it is always valid
+const tgt = e.target.closest ? e.target.closest('.stock-drop-target') : null;
+if (tgt && h) tgt.classList.add('stock-hl');
+const slot = e.target.closest ? e.target.closest('.rack-u-slot') : null;
+if (!slot || !h) return;
+const face = slot.closest('[data-face]');
+if (!face) return;
+const maxU = parseInt(face.getAttribute('data-u-size')) || 42;
+const u = parseInt(slot.getAttribute('data-u'));
+let start = Math.min(u - h + 1, maxU - h + 1);
+if (start < 1) start = 1;
+const end = start + h - 1;
+// occupied U ranges of this face (data-occupied="1-4,20-21"): if the
+// footprint intersects one, the highlight goes RED, not green
+const occ = (face.getAttribute('data-occupied') || '')
+  .split(',').filter(Boolean).map(r => r.split('-').map(Number));
+const bad = occ.some(([a, b]) => start <= b && a <= end);
+face.querySelectorAll('.rack-u-slot').forEach(s => {
+  const su = parseInt(s.getAttribute('data-u'));
+  if (su >= start && su <= end)
+    s.classList.add(bad ? 'rack-u-bad' : 'rack-u-hl');
+});
+if (bad) face.querySelectorAll('[data-u-start]').forEach(b => {
+  const a = parseInt(b.getAttribute('data-u-start'));
+  const z = parseInt(b.getAttribute('data-u-end'));
+  if (a <= end && z >= start) b.classList.add('rack-u-bad');
+});
+  }, true);
+}
+// v8.x HEIGHT fit: the U height is the CSS var --rack-u-px (default 40).
+// __rackFitU sizes it so the whole elevation fits the available height of
+// the equip pane (or the dialog on wide/short windows), clamped
+// [20..56] then DOUBLED (v8.x: U slots twice as tall, so the device images
+// are bigger and fill more of the elevation width) — effective [40..112],
+// never smaller than the 40px default (a short window scrolls instead of
+// shrinking the drop targets). Slots, blocks and the U gutter
+// all read the same var, so they stay aligned. Re-run on window resize
+// and after every Vue rebuild of the elevation (MutationObserver on
+// childList only — the var is an inline STYLE, so no attribute loop).
+if (!window.__rackFitUJs) {
+  window.__rackFitUJs = true;
+  window.__rackFitU = function () {
+    document.querySelectorAll('[data-face]').forEach(face => {
+      const uSize = parseInt(face.getAttribute('data-u-size'), 10) || 42;
+      const host = face.closest('.rack-equip') || face.closest('.login-card');
+      if (!host) return;
+      let avail;
+      if (host.classList.contains('rack-equip')) {
+        // scroll-independent: distance from the pane's CONTENT top
+        const rel = face.getBoundingClientRect().top
+                  - host.getBoundingClientRect().top + host.scrollTop;
+        avail = host.clientHeight - rel - 10;
+      } else {
+        // overview dialog: fixed overlay, use the window below the face
+        avail = window.innerHeight - 28 - face.getBoundingClientRect().top;
+      }
+      let u = Math.floor(avail / uSize);
+      if (!isFinite(u) || u < 20) u = 20;
+      if (u > 56) u = 56;
+      u = u * 2; // v8.x: U slots twice as tall (bigger images)
+      host.style.setProperty('--rack-u-px', u);
+    });
+  };
+  window.addEventListener('resize', () => window.__rackFitU());
+  let __fitRaf = 0;
+  new MutationObserver(() => {
+    if (__fitRaf) return;
+    __fitRaf = requestAnimationFrame(() => {
+      __fitRaf = 0;
+      window.__rackFitU();
+    });
+  }).observe(document.body, {childList: true, subtree: true});
+  window.__rackFitU();
+}
+    ''')
+
+
+
 def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
-                rack: dict) -> None:
+                rack: dict, pane: bool = False,
+                state: dict | None = None) -> None:
     """Graphical rack view: front/rear elevation with the model photos,
     and for admins drag & drop of devices between U slots (native HTML5
     DnD, the Trello-cards pattern: draggable blocks + dragover.prevent /
     drop slots). The backend re-validates every placement (fit + overlap)
-    and answers 409/422 → error toast, the map simply stays as it was."""
+    and answers 409/422 → error toast, the view simply stays as it was.
+
+    ``pane=True`` (v8.x 'equip' middle-pane mode): the SAME content is
+    rendered INLINE in the middle pane of /dcim/sites instead of a modal
+    dialog — no _dialog_scope, no fixed min-width, no Close button, no
+    dialog.open(). The CSS/JS assets are injected once per page by
+    inject_rack_view_assets() (called from dcim_content), NOT here."""
+    import contextlib
+    # v8.x: the page's per-session dict (search query + folded categories
+    # of the stock cards), passed by dcim_content's partials
+    state = state if state is not None else {}
     dragged: dict = {'id': None, 'height': 1, 'racked': False}
     # Dark text on a translucent white pill: readable on the flat accent
     # background AND on top of a device photo.
     _TAG = ('color:#111;background:rgba(255,255,255,.85);border-radius:3px;'
             'padding:0 4px;white-space:nowrap;overflow:hidden;'
             'text-overflow:ellipsis')
-    # open/closed state of the "other stocks of the site" expansion — kept
-    # across elevation() refreshes so it does not snap shut after a drop
-    other_open = {'v': False}
-
-    # One U = U_PX px, for the free SLOTS, the racked BLOCKS and the U-number
-    # gutter alike: a 4U device is then exactly as tall as 4 slots (the
-    # drop footprint matches what the eye sees). NetBox's rack elevations
-    # work the same way (devices drawn at their true U height).
-    U_PX = 20
+    # One U = U_PX px by DEFAULT, for the free SLOTS, the racked BLOCKS and
+    # the U-number gutter alike: a 4U device is then exactly as tall as 4
+    # slots (the drop footprint matches what the eye sees). NetBox's rack
+    # elevations work the same way (devices drawn at their true U height).
+    # v8.x: the real height is the CSS var --rack-u-px (fallback U_PX),
+    # re-fitted by __rackFitU (inject_rack_view_assets) to the pane/window
+    # height — slots, blocks and gutter all read the same var, so they
+    # stay aligned whatever the scale.
+    U_PX = 40  # v8.x: one U = 40 px by DEFAULT (twice the old 20 px)
     # Green outline on the hovered free U + on the whole drop footprint
     # while dragging (the .rack-u-hl class is toggled by the delegated
     # dragover listener below, per face column).
-    ui.add_css('''
-.rack-u-slot:hover, .rack-u-slot.rack-u-hl {
-    box-shadow: inset 0 0 0 2px #22c55e !important;
-    border-color: #22c55e !important;
-    background: rgba(34, 197, 94, 0.14) !important;
-    position: relative;
-    z-index: 2;
-}
-/* overlapping footprint: RED (the backend would 409) — slots AND the
-   racked blocks it intersects */
-.rack-u-bad {
-    box-shadow: inset 0 0 0 3px #ef4444 !important;
-    border-color: #ef4444 !important;
-    position: relative;
-    z-index: 2;
-}
-.rack-u-slot.rack-u-bad {
-    background: rgba(239, 68, 68, 0.16) !important;
-}
-.rack-u-gutter {
-    user-select: none;
-}
-/* stock drop targets (right panel): GREEN outline while a device is
-   dragged over a valid stock group / the loose area */
-.stock-drop-target {
-    border-radius: 6px;
-}
-.stock-drop-target.stock-hl {
-    box-shadow: inset 0 0 0 2px #22c55e !important;
-    background: rgba(34, 197, 94, 0.14) !important;
-    position: relative;
-    z-index: 2;
-}
-.stock-drop-target.stock-bad {
-    box-shadow: inset 0 0 0 3px #ef4444 !important;
-    position: relative;
-    z-index: 2;
-}
-''')
-    ui.run_javascript('''
-if (!window.__rackDndHl) {
-  window.__rackDndHl = true;
-  document.addEventListener('dragstart', e => {
-    const el = e.target.closest ? e.target.closest('[data-rack-h]') : null;
-    window.__rackDragH = el ? (parseInt(el.getAttribute('data-rack-h')) || 1) : 0;
-  }, true);
-  document.addEventListener('dragend', () => {
-    window.__rackDragH = 0;
-    document.querySelectorAll(
-      '.rack-u-hl, .rack-u-bad, .stock-hl, .stock-bad')
-      .forEach(x => x.classList.remove(
-        'rack-u-hl', 'rack-u-bad', 'stock-hl', 'stock-bad'));
-  }, true);
-  document.addEventListener('dragover', e => {
-    document.querySelectorAll(
-      '.rack-u-hl, .rack-u-bad, .stock-hl, .stock-bad')
-      .forEach(x => x.classList.remove(
-        'rack-u-hl', 'rack-u-bad', 'stock-hl', 'stock-bad'));
-    const h = window.__rackDragH || 0;
-    // stock drop target under the cursor (a named stock group or the
-    // loose area): GREEN while a device is dragged — every stock shown
-    // in this zone satisfies the same-site rule, so it is always valid
-    const tgt = e.target.closest ? e.target.closest('.stock-drop-target') : null;
-    if (tgt && h) tgt.classList.add('stock-hl');
-    const slot = e.target.closest ? e.target.closest('.rack-u-slot') : null;
-    if (!slot || !h) return;
-    const face = slot.closest('[data-face]');
-    if (!face) return;
-    const maxU = parseInt(face.getAttribute('data-u-size')) || 42;
-    const u = parseInt(slot.getAttribute('data-u'));
-    let start = Math.min(u - h + 1, maxU - h + 1);
-    if (start < 1) start = 1;
-    const end = start + h - 1;
-    // occupied U ranges of this face (data-occupied="1-4,20-21"): if the
-    // footprint intersects one, the highlight goes RED, not green
-    const occ = (face.getAttribute('data-occupied') || '')
-      .split(',').filter(Boolean).map(r => r.split('-').map(Number));
-    const bad = occ.some(([a, b]) => start <= b && a <= end);
-    face.querySelectorAll('.rack-u-slot').forEach(s => {
-      const su = parseInt(s.getAttribute('data-u'));
-      if (su >= start && su <= end)
-        s.classList.add(bad ? 'rack-u-bad' : 'rack-u-hl');
-    });
-    if (bad) face.querySelectorAll('[data-u-start]').forEach(b => {
-      const a = parseInt(b.getAttribute('data-u-start'));
-      const z = parseInt(b.getAttribute('data-u-end'));
-      if (a <= end && z >= start) b.classList.add('rack-u-bad');
-    });
-  }, true);
-  // live search filter for the stock zone (right panel): hides chips that
-  // do not match, and folds away category/stock groups left empty
-  if (!window.__stockFilterJs) {
-    window.__stockFilterJs = true;
-    document.addEventListener('input', e => {
-      const inp = e.target.closest
-        ? e.target.closest('.stock-search input') : null;
-      if (!inp) return;
-      const q = (inp.value || '').trim().toLowerCase();
-      document.querySelectorAll('.stock-drop-zone [data-search]')
-        .forEach(c => {
-          const hay = c.getAttribute('data-search') || '';
-          c.style.display = (!q || hay.includes(q)) ? '' : 'none';
-        });
-      document.querySelectorAll(
-        '.stock-drop-zone .stock-group, .stock-drop-zone .stock-cat-group')
-        .forEach(g => {
-          const chips = [...g.querySelectorAll('[data-search]')];
-          const anyVis = chips.some(c => c.style.display !== 'none');
-          g.style.display = (chips.length && !anyVis) ? 'none' : '';
-        });
-    }, true);
-  }
-}
-''')
-
-    with _dialog_scope(), ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
-            .style('min-width:1060px;max-width:1240px'):
+    with contextlib.ExitStack() as _stack:
+        if pane:
+            # 'equip' mode: plain column filling the middle pane
+            dialog = None
+            _stack.enter_context(
+                ui.column().classes('rack-equip w-full gap-3').style(
+                    'height:100%;overflow-y:auto;padding:2px 4px;'))
+        else:
+            _stack.enter_context(_dialog_scope())
+            dialog = _stack.enter_context(ui.dialog())
+            _stack.enter_context(
+                ui.column().classes('login-card gap-3')
+                .style('min-width:1060px;max-width:1240px'))
         with ui.row().classes('items-center gap-2'):
             ui.icon('view_module', size='1.2rem').classes('text-muted')
             ui.label(rack['name']).classes('section-title')
@@ -241,23 +292,6 @@ if (!window.__rackDndHl) {
                 notify(t('dcim.drag.moved'), type='positive')
                 elevation.refresh()
 
-        def _unrack() -> None:
-            # Drop on the STOCK zone: send the dragged RACKED device back
-            # to stock (rack_id + position cleared, status 'stock'). When
-            # the rack's room has named stocks, the device lands in the
-            # FIRST one (the backend enforces the same-site rule anyway).
-            if dragged['id'] is None or not dragged['racked']:
-                return
-            payload: dict = {'rack_id': None, 'rack_position_start': None,
-                             'status': 'stock'}
-            room_stocks = _room_stocks(cache, rack['room_id'])
-            if room_stocks:
-                payload['stock_id'] = room_stocks[0]['id']
-            if _call('patch', f"/dcim/devices/{dragged['id']}", json=payload):
-                dragged.update(id=None, height=1, racked=False)
-                notify(t('dcim.drag.unracked'), type='positive')
-                elevation.refresh()
-
         def _drop_to_stock(sid: str) -> None:
             # Drop on a SPECIFIC stock group (data-stock="<id>") or on the
             # loose area (data-stock="loose" = empty stock): unrack the
@@ -275,13 +309,6 @@ if (!window.__rackDndHl) {
                 dragged.update(id=None, height=1, racked=False)
                 notify(t('dcim.drag.unracked') if was_racked
                        else t('dcim.drag.moved'), type='positive')
-                if sid != 'loose':
-                    room_stock_ids = {st['id'] for st in
-                                      _room_stocks(cache, rack['room_id'])}
-                    if int(sid) not in room_stock_ids:
-                        # dropped into an "other stock of the site":
-                        # unfold that expansion so the device is visible
-                        other_open['v'] = True
                 elevation.refresh()
 
         # v8.0 perf pass: the view is shared by the overview and the racks
@@ -346,19 +373,31 @@ if (!window.__rackDndHl) {
                 for u in range(o['start'], o['end'] + 1):
                     cover[u] = o
 
-            with ui.row().classes('gap-3 items-start'):
+            # v8.x fluid width (NetBox-style): the row fills the pane and
+            # wraps below when too narrow. The facade/rear elevation columns
+            # stay COMFORTABLY WIDE (flex 1, capped) — the device images are
+            # NOT stretched to the column: they are height-anchored
+            # (background 'auto 100%', centered) so they keep their natural
+            # aspect ratio inside the wide slots. The stock cards column
+            # flexes to take ALL the remaining width.
+            with ui.row().classes('gap-3 items-start w-full rack-equip-row') \
+                    .style('flex-wrap:wrap;'):
                 for face in ('front', 'rear'):
-                    with ui.column().classes('gap-0 p-0'):
+                    with ui.column().classes('gap-0 p-0 rack-equip-face') \
+                            .style('flex:1 1 300px;min-width:210px;'
+                                   'max-width:520px;'):
                         ui.label(t(f'dcim.face.{face}')) \
                             .classes('text-xs text-muted mb-1')
                         occ_attr = ','.join(
                             f"{o['start']}-{o['end']}" for o in occ['occupied'])
-                        with ui.row().classes('gap-1 items-start no-wrap') \
+                        with ui.row().classes(
+                                'gap-1 items-start no-wrap w-full') \
                                 .props(f'data-face="{face}" '
                                        f'data-u-size="{u_size}"'
                                        + (f' data-occupied="{occ_attr}"'
                                           if occ_attr else '')):
-                            with ui.column().classes('gap-0 p-0 w-[260px]'):
+                            with ui.column().classes('gap-0 p-0') \
+                                    .style('flex:1 1 auto;min-width:180px;'):
                                 u = u_size
                                 while u >= 1:
                                     if u in cover:
@@ -372,7 +411,15 @@ if (!window.__rackDndHl) {
                                         if aid:
                                             bg = (f"background:url("
                                                   f"'/dcim-attachment/{aid}?inline=1')"
-                                                  ' center/cover no-repeat,'
+                                                  # v8.x NetBox-style: auto 100% =
+                                                  # the image is anchored to the
+                                                  # block HEIGHT (which follows
+                                                  # --rack-u-px) and keeps its
+                                                  # natural aspect ratio, centered
+                                                  # horizontally — never stretched,
+                                                  # never cropped, whatever the
+                                                  # column width
+                                                  ' center / auto 100% no-repeat,'
                                                   ' var(--accent)')
                                         else:
                                             entry = _lib_match(
@@ -381,7 +428,9 @@ if (!window.__rackDndHl) {
                                                 dm.get('model_name') if dm else '')
                                             url = _lib_url(entry, face)
                                             bg = (f"background:url('{url}')"
-                                                  ' center/cover no-repeat,'
+                                                  # same as attachments: auto 100%
+                                                  # (height-anchored, aspect kept)
+                                                  ' center / auto 100% no-repeat,'
                                                   ' var(--accent)'
                                                   if url else
                                                   'background:var(--accent)')
@@ -399,18 +448,26 @@ if (!window.__rackDndHl) {
                                                        f'data-u-end="{o["end"]}"') \
                                                 .style(f'{bg};border:1px solid var(--border);'
                                                        f'box-sizing:border-box;'
-                                                       f'height:{h * U_PX}px;'
+                                                       # v8.x: U height is the CSS var
+                                                       # --rack-u-px (default U_PX),
+                                                       # re-fitted by __rackFitU to the
+                                                       # available pane height
+                                                       f'height:calc(var(--rack-u-px,40)*{h}px);'
                                                        'overflow:hidden') \
                                                 as block:
-                                            # NetBox-style: ONE line per U —
-                                            # only the device NAME in the
-                                            # block, vertically centered; the
-                                            # U range is read on the central
-                                            # U gutter and stays in the tooltip.
-                                            ui.label(name).classes('text-xs') \
-                                                .style(_TAG
-                                                       + f';line-height:'
-                                                         f'{h * U_PX - 2}px;')
+                                            # NetBox-style: with a device IMAGE,
+                                            # NO text overlay on the block —
+                                            # the image alone fills the U span
+                                            # (name + U range + model are in
+                                            # the tooltip below). The name is
+                                            # only rendered on a plain accent
+                                            # block (no image) so the device
+                                            # stays identifiable.
+                                            if 'url(' not in bg:
+                                                ui.label(name).classes('text-xs') \
+                                                    .style(_TAG
+                                                           + ';line-height:calc('
+                                                             f'var(--rack-u-px,40)*{h} - 2px);')
                                             # tooltip line 1 = name + U range,
                                             # line 2 = model (brand + model name)
                                             tip = Tooltip()
@@ -438,8 +495,8 @@ if (!window.__rackDndHl) {
                                             .classes('w-full rack-u-slot') \
                                             .props(f'data-u="{u}"') \
                                             .style('background:var(--faint);'
-                                                   f'box-sizing:border-box;'
-                                                   f'height:{U_PX}px;'
+                                                   'box-sizing:border-box;'
+                                                   'height:calc(var(--rack-u-px,40)*1px);'
                                                    'border:1px dashed var(--border)') \
                                             .tooltip(t('dcim.u.free').format(u=u))
                                         if admin:
@@ -457,14 +514,27 @@ if (!window.__rackDndHl) {
                                         'gap-0 p-0 rack-u-gutter') \
                                         .style('width:24px;flex:none;'):
                                     for gu in range(u_size, 0, -1):
-                                        ui.label(str(gu)) \
-                                            .classes('text-xs text-muted') \
-                                            .style(f'height:{U_PX}px;'
-                                                   f'line-height:{U_PX}px;'
-                                                   'text-align:right;width:100%;'
-                                                   'box-sizing:border-box;')
+                                        # v8.x: an OCCUPIED U number is RED and
+                                        # CENTERED in its cell; a free U keeps
+                                        # the muted right-aligned look
+                                        if gu in cover:
+                                            ui.label(str(gu)).classes(
+                                                'text-xs rack-u-used') \
+                                                .style('height:calc(var(--rack-u-px,40)*1px);'
+                                                       'line-height:calc(var(--rack-u-px,40)*1px);'
+                                                       'text-align:center;width:100%;'
+                                                       'box-sizing:border-box;'
+                                                       'color:#ef4444;font-weight:600;')
+                                        else:
+                                            ui.label(str(gu)) \
+                                                .classes('text-xs text-muted') \
+                                                .style('height:calc(var(--rack-u-px,40)*1px);'
+                                                       'line-height:calc(var(--rack-u-px,40)*1px);'
+                                                       'text-align:right;width:100%;'
+                                                       'box-sizing:border-box;')
 
-                with ui.column().classes('gap-2 min-w-[190px]'):
+                with ui.column().classes('gap-2 rack-equip-stock') \
+                        .style('flex:1 1 320px;min-width:280px;'):
                     used = sum(o['end'] - o['start'] + 1
                                for o in occ['occupied'])
                     ui.label(t('dcim.occupancy').format(used=used, total=u_size))
@@ -491,219 +561,133 @@ if (!window.__rackDndHl) {
                                        'object-fit:contain')
 
                     ui.element('div').classes('divider my-1')
-                    # AVAILABLE-HARDWARE CATALOG (the STOCK zone): each
-                    # chip carries the model + height and can be DRAGGED
-                    # onto a free U, or CLICKED to land on the first U
-                    # slot that fits its height. The zone itself is a
-                    # DROP TARGET for unracking: drag a racked block here
-                    # to send the device back to stock.
-                    ui.input(placeholder=t('dcim.rack.stock_search')) \
-                        .classes('w-full stock-search') \
-                        .props('dense outlined clearable')
+                    # v8.x: AVAILABLE HARDWARE as the SAME three stock
+                    # cards as the stock view (shared stock_cards module):
+                    # green = the stocks of the rack's OWN room, blue =
+                    # the OTHER stocks of the same site, amber = the loose
+                    # spares. A device row can be DRAGGED onto a free U
+                    # (rack_h drives the footprint highlight) or CLICKED
+                    # to land on the first U that fits; dropping a racked
+                    # block on a card unracks the device into that stock.
                     ui.label(t('dcim.drag.stock')).classes('text-xs text-muted')
-                    stock_box = ui.element('div') \
-                        .classes('w-full stock-drop-zone stock-drop-target') \
-                        .style('border:1px dashed var(--border);'
-                               'border-radius:4px;padding:3px;min-height:32px;'
-                               'display:flex;flex-direction:column;gap:2px')
-                    if admin:
-                        stock_box.on('dragover.prevent', lambda: None)
-                        stock_box.on('drop', lambda: _unrack())
-                    with stock_box:
-                        def _assign_to_free(d: dict) -> None:
-                            h = heights.get(d.get('device_model_id'), 1)
-                            free = next((u for u in range(1, u_size + 1)
-                                         if u + h - 1 <= u_size
-                                         and all(u + k not in cover
-                                                 for k in range(h))), None)
-                            if free is None:
-                                notify(t('dcim.rack.no_free_u')
-                                       .format(h=h), type='warning')
-                                return
-                            if _call('patch', f"/dcim/devices/{d['id']}",
-                                     json={'rack_id': rack['id'],
-                                           'rack_position_start': free,
-                                           'status': 'active'}):
-                                notify(t('dcim.saved'), type='positive')
-                                elevation.refresh()
 
-                        def _chip(d: dict) -> None:
-                            # One available device: model + height, DRAGGABLE
-                            # onto a free U or CLICKED to land on the first
-                            # free U that fits.
-                            label = d.get('hostname') or d.get('serial') \
-                                or f"#{d['id']}"
-                            dm = next((x for x in device_models or []
-                                       if x['id'] == d.get('device_model_id')),
-                                      {})
-                            # searchable text for the stock-zone filter
-                            hay = ' '.join(
-                                str(d.get(k) or '') for k in
-                                ('hostname', 'serial', 'brand', 'model_name')
-                            ).lower()
-                            chip = ui.element('div').classes('w-full') \
-                                .props(f'data-search={json.dumps(hay)}') \
-                                .style('border:1px solid var(--border);'
-                                       'padding:2px 6px;'
-                                       'background:var(--accent);'
-                                       'cursor:grab') \
-                                .tooltip(t('dcim.drag.stock_hint'))
-                            with chip:
-                                with ui.row().classes(
-                                        'w-full items-center justify-between no-wrap'):
-                                    ui.label(label).classes('text-xs') \
-                                        .style(_TAG)
-                                    ui.label(f"{heights.get(d.get('device_model_id'), 1)}U") \
-                                        .classes('text-xs') \
-                                        .style(_TAG)
-                                if dm:
-                                    ui.label(f"{dm.get('brand', '')} "
-                                             f"{dm.get('model_name', '')}") \
-                                        .classes('text-xs') \
-                                        .style(_TAG)
-                            if admin:
-                                chip.props('draggable') \
-                                    .props(f'data-rack-h='
-                                           f'"{heights.get(d.get("device_model_id"), 1)}"') \
-                                    .style('user-select:none')
-                                chip.on('dragstart', lambda _d=d: dragged.update(
-                                    id=_d['id'],
-                                    height=heights.get(_d.get('device_model_id'), 1),
-                                    racked=False))
-                                chip.on('click', lambda _d=d: _assign_to_free(_d))
+                    def _assign_to_free(d: dict) -> None:
+                        h = heights.get(d.get('device_model_id'), 1)
+                        free = next((u for u in range(1, u_size + 1)
+                                     if u + h - 1 <= u_size
+                                     and all(u + k not in cover
+                                             for k in range(h))), None)
+                        if free is None:
+                            notify(t('dcim.rack.no_free_u')
+                                   .format(h=h), type='warning')
+                            return
+                        if _call('patch', f"/dcim/devices/{d['id']}",
+                                 json={'rack_id': rack['id'],
+                                       'rack_position_start': free,
+                                       'status': 'active'}):
+                            notify(t('dcim.saved'), type='positive')
+                            elevation.refresh()
 
-                        def _group(name: str, n: int, devs: list,
-                                   icon: str = 'inventory_2',
-                                   tint: str | None = None,
-                                   drop: str | None = None) -> None:
-                            # One stock group: header (icon + stock NAME +
-                            # device count) then the device chips. A soft
-                            # pastel TINT behind the whole group tells the
-                            # stock groups apart at a glance (own-room stocks
-                            # green, other same-site stocks blue, loose
-                            # spares amber).
-                            def body() -> None:
-                                with ui.row().classes(
-                                        'w-full items-center gap-1 mt-1'):
-                                    ui.icon(icon, size='0.85rem') \
-                                        .style('color:#16a34a;flex:none;')
-                                    ui.label(name).classes('text-xs') \
-                                        .style('font-weight:600;'
-                                               'overflow:hidden;'
-                                               'text-overflow:ellipsis;'
-                                               'white-space:nowrap;')
-                                    ui.label(t('dcim.stock.count').format(n=n)) \
-                                        .classes('text-xs text-muted')
-                                with ui.column().classes('w-full gap-1'):
-                                    for d in devs:
-                                        _chip(d)
-                            if tint:
-                                wrap = ui.column().classes('w-full gap-1 stock-group') \
-                                    .style(f'background:{tint};'
-                                           'border-radius:6px;'
-                                           'padding:2px 5px;')
-                            else:
-                                wrap = ui.column().classes('w-full gap-1 stock-group')
-                            with wrap:
-                                body()
-                            if admin and drop is not None:
-                                # this stock group is a DROP TARGET: green
-                                # highlight while dragging (see the delegated
-                                # dragover listener), drop = unrack/move here
-                                wrap.classes('stock-drop-target') \
-                                    .props(f'data-stock="{drop}"')
-                                wrap.on('dragover.prevent', lambda: None)
-                                wrap.on('drop',
-                                        lambda _s=drop: _drop_to_stock(_s))
+                    def _dev_drag(row: dict) -> None:
+                        # dragstart on a stock-card device row: remember the
+                        # dragged device + its U height for the drops
+                        d = next((x for x in devices
+                                  if x['id'] == row.get('dev_id')), None)
+                        if d is not None:
+                            dragged.update(
+                                id=d['id'],
+                                height=heights.get(d.get('device_model_id'),
+                                                   1),
+                                racked=False)
 
-                        if not room_stocks and not other_stocks and not loose:
-                            ui.label(t('dcim.drag.stock_empty')) \
-                                .classes('text-xs text-muted')
-                        # 1) the stocks of the rack's OWN room, expanded
-                        for st in room_stocks:
-                            _group(st['name'], st.get('device_count', 0),
-                                   by_stock.get(st['id'], []),
-                                   tint='rgba(34,197,94,.10)',
-                                   drop=str(st['id']))
-                        # 2) the OTHER stocks of the same site, COLLAPSED
-                        if other_stocks:
-                            exp_other = ui.expansion(
-                                    t('dcim.rack.stock.other').format(
-                                        n=len(other_stocks)),
-                                    icon='inventory_2',
-                                    value=other_open['v']) \
-                                    .classes('w-full stock-other-group') \
-                                    .props('dense') \
-                                    .style('font-size:11px;'
-                                           'background:rgba(59,130,246,.08);'
-                                           'border-radius:6px;')
-                            exp_other.on_value_change(
-                                lambda e: other_open.__setitem__(
-                                    'v', bool(e.value)))
-                            with exp_other:
-                                for st in other_stocks:
-                                    _group(st['name'],
-                                           st.get('device_count', 0),
-                                           by_stock.get(st['id'], []),
-                                           drop=str(st['id']))
-                        # 3) the loose spares (no stock) — grouped by device
-                        #    CATEGORY as foldable sub-groups (default-open),
-                        #    same classification as the stock view's loose
-                        #    tree. Chips stay draggable onto a free U.
-                        def _loose_cats(loose: list) -> None:
-                            by_cat: dict = {}
-                            for d in loose:
-                                by_cat.setdefault(d.get('category') or 'other',
-                                                  []).append(d)
-                            order = [c for c in _CATEGORIES if c in by_cat] \
-                                + sorted(c for c in by_cat
-                                         if c not in _CATEGORIES)
-                            for cat in order:
-                                cat_key, cat_icon = _CATEGORIES.get(
-                                    cat, ('dcim.cat.other', 'widgets'))
-                                items = sorted(by_cat[cat], key=lambda d: (
-                                    d.get('hostname') or d.get('serial')
-                                    or ''))
-                                with ui.expansion(
-                                        f"{t(cat_key)} ({len(items)})",
-                                        icon=cat_icon, value=True) \
-                                        .classes('w-full stock-cat-group') \
-                                        .props('dense') \
-                                        .style('font-size:11px;'):
-                                    for d in items:
-                                        _chip(d)
+                    def _dev_click(dev_id, row) -> None:
+                        # click a stock device row: land it on the first
+                        # free U that fits its height
+                        d = next((x for x in devices if x['id'] == dev_id),
+                                 None)
+                        if d is not None:
+                            _assign_to_free(d)
 
-                        if admin or loose:
-                            # pastel amber behind the loose header AND its
-                            # category sub-groups; always rendered for
-                            # admins so there is always an "empty stock"
-                            # (loose) DROP AREA, even when nothing is loose
-                            with ui.column().classes('w-full gap-1') \
-                                    .style(f'background:{LOOSE_ZONE_TINT};'
-                                           'border-radius:6px;'
-                                           'padding:2px 5px;') as loose_wrap:
-                                _group(t('dcim.stock.group.loose'), len(loose),
-                                       [], icon='category')
-                                if loose:
-                                    _loose_cats(loose)
-                                elif admin:
-                                    ui.label(t('dcim.drag.stock_loose_hint')) \
-                                        .classes('text-xs text-muted')
-                            if admin:
-                                loose_wrap.classes('stock-drop-target') \
-                                    .props('data-stock="loose"')
-                                loose_wrap.on('dragover.prevent',
-                                              lambda: None)
-                                loose_wrap.on(
-                                    'drop', lambda: _drop_to_stock('loose'))
+                    def _row_extra(d: dict, row: dict) -> None:
+                        # drag footprint height (rendered as data-rack-h by
+                        # the tree_table slots) + the drag hint tooltip
+                        row['rack_h'] = heights.get(d.get('device_model_id'), 1)
+                        row['tip'] = t('dcim.drag.stock_hint')
+
+                    with ui.column().classes(
+                            'w-full gap-2 stock-cards equip-stock-cards'):
+                        # the search field sits OUTSIDE the cards' refreshable
+                        # so typing keeps the focus; it filters the device
+                        # rows of all three cards (state['equip_stock_q'])
+                        _zone_ref: dict = {}
+
+                        def _on_search() -> None:
+                            if _zone_ref.get('refresh'):
+                                _zone_ref['refresh']()
+
+                        _stock_cards.search_input(state, 'equip_stock_q',
+                                                  on_change=_on_search)
+
+                        @ui.refreshable
+                        def zone() -> None:
+                            models = {m['id']: m
+                                      for m in device_models or []}
+                            site_name = next(
+                                (s['name'] for s in
+                                 (_fetch_cached(cache, '/dcim/sites') or [])
+                                 if s['id'] == room.get('site_id')), '?')
+                            own_secs = [{
+                                'stock': st,
+                                'devs': by_stock.get(st['id'], []),
+                                'action': None, 'header': True,
+                                'room': room,
+                            } for st in room_stocks]
+                            other_secs = [{
+                                'stock': st,
+                                'devs': by_stock.get(st['id'], []),
+                                'action': None, 'header': True,
+                                'room': next((r for r in rooms
+                                              if r['id'] == st.get('room_id')),
+                                             None),
+                            } for st in other_stocks]
+                            _stock_cards.render_stock_cards(
+                                admin=admin, state=state, models=models,
+                                search_key='equip_stock_q',
+                                collapsed_key='collapsed_equip_cats',
+                                own={
+                                    'title': t('dcim.rack.stock.own').format(
+                                        room=room.get('name') or '?'),
+                                    'icon': _STOCK_LABEL_ICON,
+                                    'badge': (
+                                        t('dcim.stock.count').format(
+                                            n=sum(len(by_stock.get(s['id'], []))
+                                                  for s in room_stocks))
+                                        if room_stocks else None),
+                                    'meta': site_name if room else None,
+                                    'sections': own_secs,
+                                    'empty_key': 'dcim.rack.stock.empty',
+                                    'drop': (room_stocks[0]['id']
+                                             if room_stocks else 'loose'),
+                                },
+                                others=other_secs,
+                                loose=loose,
+                                on_dev_click=_dev_click if admin else None,
+                                on_devdrag=_dev_drag,
+                                on_drop=_drop_to_stock,
+                                row_extra=_row_extra,
+                                refresh=zone.refresh)
+                        _zone_ref['refresh'] = zone.refresh
+                        zone()
 
         elevation()
         if admin:
             ui.label(t('dcim.drag.hint')).classes('text-xs text-muted')
-        with ui.row().classes('justify-end gap-2 w-full'):
-            ui.button(t('common.close'), on_click=dialog.close) \
-                .props('no-caps').classes('button button-secondary')
-    dialog.open()
+        if dialog is not None:
+            with ui.row().classes('justify-end gap-2 w-full'):
+                ui.button(t('common.close'), on_click=dialog.close) \
+                    .props('no-caps').classes('button button-secondary')
+    if dialog is not None:
+        dialog.open()
 
 
 def _rack_dialog(rack: dict) -> None:

@@ -78,7 +78,7 @@ from views.dcim.undo import push, push_edit, push_restore, undo_last
 
 
 def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
-               _rack_visual, _site_label, admin, cache, refreshers, state,
+               _site_label, admin, cache, refreshers, state,
                refresh_others=None) -> dict:
     """Build the SHARED 2D room-plan machinery (pane + property cards +
     keyboard handler) used by /dcim/sites' middle pane in 'plan' mode.
@@ -886,21 +886,11 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                      if r['id'] == rack['room_id']), None)
         with ui.row().classes('w-full items-center justify-between'):
             ui.label(rack['name']).classes('card-title')
-            # Opens the rack VIEW (elevation + hardware catalog).
-            # ASSIGNING a device is a WRITE: the assign button exists
-            # for ADMINS only; a regular user gets a read-only view
-            # button instead (the dialog also gates the assignment
-            # actions on the admin role, and the backend re-checks).
-            if admin:
-                ui.button(icon='dns',
-                          on_click=lambda: _rack_visual(rack)) \
-                    .props('flat dense round color=primary') \
-                    .tooltip(t('dcim.rack.assign_device'))
-            else:
-                ui.button(icon='visibility',
-                          on_click=lambda: _rack_visual(rack)) \
-                    .props('flat dense round color=primary') \
-                    .tooltip(t('dcim.rack.view'))
+            # v8.x: NO "assign equipment" button here anymore — the rack
+            # view (elevations + hardware catalog) now lives in the middle
+            # pane's 'equip' mode (toggle Carte/Plan/Équiper, or click the
+            # rack row in the tree). This card keeps only the editable
+            # fields of the rack.
         x, y = rack.get('x_m'), rack.get('y_m')
         # HARDWARE identity of the rack (model type, U count, dimensions)
         # lives in the SUMMARY — the budget (acquisition cost) is handled

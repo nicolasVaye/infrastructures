@@ -57,6 +57,10 @@ def _dnd(page, src_sel, src_text, tgt_sel, tgt_text="") -> None:
     check(f"DnD events dispatched ({src_text} -> {tgt_text or tgt_sel})",
           ok and ok2, True)
     time.sleep(2.0)
+    # a real browser ALWAYS fires dragend at the end of a drag — dispatch it
+    # too, else body.dcim-dragging stays set and every cell shows "grabbing"
+    _dnd_dispatch(page, "dragend", src_sel, src_text, tgt_sel, tgt_text)
+    time.sleep(0.3)
 
 
 def _row_button(page, text: str, icon: str) -> None:
@@ -188,6 +192,30 @@ def test(page, errors) -> None:
         check("stock view badge shows the device count",
               "1 équipement(s)" in mid, True)
 
+        # v8.x: the stock view has the SAME search field as the equip pane
+        # — it filters the device rows of all 3 cards (state kept server-
+        # side, so the input keeps the focus while typing)
+        check("stock view search field present",
+              page.evaluate("""() => !!document.querySelector(
+                  '.plan-space .stock-cards .stock-search input')"""),
+              True)
+        page.fill('.plan-space .stock-cards .stock-search input', 'zz-loose')
+        time.sleep(1.5)
+        filt = page.evaluate("""() => {
+            const z = document.querySelector('.plan-space .stock-cards');
+            return {loose: z.innerText.includes('zz-loose'),
+                    insHidden: !z.innerText.includes('zz-ins')};
+        }""")
+        check("search 'zz-loose' keeps the loose row", filt["loose"], True)
+        check("search 'zz-loose' hides the in-stock row", filt["insHidden"],
+              True)
+        page.fill('.plan-space .stock-cards .stock-search input', '')
+        time.sleep(1.5)
+        check("clearing the search shows all rows again",
+              "zz-ins" in page.evaluate(
+                  "() => document.querySelector('.plan-space')"
+                  ".innerText"), True)
+
         # admin action: place the loose spare INTO the stock
         _row_button(page, "zz-loose", "add")
         time.sleep(2.0)
@@ -238,17 +266,56 @@ def test(page, errors) -> None:
         # v7.65 affordances: cursor on rows, drag cursor, green outline on
         # the hovered drop target, bottom margin between per-stock tables
         cur = page.evaluate("""() => {
-            const dev = document.querySelector(
-                '.stock-card-in .dcim-drag-dev');
-            const cat = [...document.querySelectorAll(
-                '.stock-card-in tbody tr .row')]
-                .find(r => !r.classList.contains('dcim-drag-dev'));
+            const devTr = document.querySelector(
+                '.stock-card-in tbody tr:has(.dcim-drag-dev)');
+            const catTr = [...document.querySelectorAll(
+                '.stock-card-in tbody tr')]
+                .find(tr => !tr.querySelector('.dcim-drag-dev'));
+            const infoTd = tr => tr ? tr.querySelectorAll('td')[1] : null;
+            const dev = devTr && devTr.querySelector('.row');
+            const cat = catTr && catTr.querySelector('.row');
+            const di = infoTd(devTr), ci = infoTd(catTr);
             return {dev: dev ? getComputedStyle(dev).cursor : null,
-                    cat: cat ? getComputedStyle(cat).cursor : null};
+                    cat: cat ? getComputedStyle(cat).cursor : null,
+                    devInfo: di ? getComputedStyle(di).cursor : null,
+                    catInfo: ci ? getComputedStyle(ci).cursor : null,
+                    devInfoDrag: di ? di.getAttribute('draggable') : null,
+                    catInfoDrag: ci ? ci.getAttribute('draggable') : null,
+                    devTr: devTr ? getComputedStyle(devTr).cursor : null,
+                    catTr: catTr ? getComputedStyle(catTr).cursor : null};
         }""")
-        check("device row cursor is grab (draggable)", cur["dev"], "grab")
-        check("category row cursor is default (NOT the hand)",
+        check("device row NAME cell cursor is grab (draggable)",
+              cur["dev"], "grab")
+        check("category row NAME cell cursor is default (NOT the hand)",
               cur["cat"], "default")
+        check("device row MODEL cell cursor is grab (SAME icon as name)",
+              cur["devInfo"], "grab")
+        check("category row NUMBER cell cursor is default (NOT the hand)",
+              cur["catInfo"], "default")
+        check("device row <tr> cursor is grab (whole row)", cur["devTr"], "grab")
+        check("category row <tr> cursor is default (whole row)",
+              cur["catTr"], "default")
+        check("device row MODEL cell is draggable too (drag from model)",
+              cur["devInfoDrag"], "true")
+        check("category row NUMBER cell is NOT draggable",
+              cur["catInfoDrag"], "false")
+        dragsrc = page.evaluate("""() => {
+            const td = document.querySelector(
+                '.stock-card-loose tbody tr:has(.dcim-drag-dev) td.dcim-drag-dev');
+            if (!td) return null;
+            const dt = new DataTransfer();
+            td.dispatchEvent(new DragEvent('dragstart',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            const r = {stockDrag: window.__stockDrag === true,
+                       ghost: !!document.querySelector('[data-dcim-ghost]')};
+            document.dispatchEvent(new DragEvent('dragend',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            return r;
+        }""")
+        check("dragstart from the MODEL cell is recognized (__stockDrag)",
+              dragsrc["stockDrag"], True)
+        check("custom drag ghost chip created at dragstart (drag visible)",
+              dragsrc["ghost"], True)
         mb = page.evaluate("""() => {
             const w = document.querySelector('.stock-other-wrap');
             return w ? getComputedStyle(w).marginBottom : null;
@@ -288,8 +355,9 @@ def test(page, errors) -> None:
                   const tbl = [...document.querySelectorAll(
                       '.stock-card-others table.q-table')]
                       .find(t => t.textContent.includes('zz-view-stock2'));
+                  const tgt = tbl && tbl.closest('.stock-drop-target');
                   const card = document.querySelector('.stock-card-in');
-                  return tbl && tbl.classList.contains('stock-hl')
+                  return tgt && tgt.classList.contains('stock-hl')
                       && !card.classList.contains('stock-hl');
               }"""), True)
         page.evaluate("""() => document.dispatchEvent(
@@ -299,6 +367,56 @@ def test(page, errors) -> None:
               page.evaluate("""() => !document.body.classList.contains(
                   'dcim-dragging') && !document.querySelector('.stock-hl')"""),
               True)
+
+        # v8.x: during a NATIVE drag the browser ignores the CSS cursor —
+        # the icon comes from dataTransfer.dropEffect and only sticks when
+        # dragover is canceled. DRAG_CURSOR_JS (injected by main.py) must
+        # cancel every dragover page-wide and force dropEffect='move'
+        # while a drag is active, so the cursor icon changes for the whole
+        # gesture. Synthetic DragEvents WITH a real DataTransfer let us
+        # assert defaultPrevented + dropEffect after dispatch.
+        cur = page.evaluate("""() => {
+            const dev = document.querySelector('.stock-card-loose .dcim-drag-dev')
+                     || document.querySelector('.dcim-drag-dev');
+            if (!dev) return null;
+            const dt = new DataTransfer();
+            // Chromium RESETS dropEffect/effectAllowed on synthetic events
+            // (no real drag session), so a readback always shows 'none' —
+            // spy the setters instead to prove the handlers assign 'move'
+            // (on a real drag that assignment is what changes the cursor).
+            const seen = {allowed: null, effect: null};
+            Object.defineProperty(dt, 'effectAllowed', {configurable: true,
+                set(v) { seen.allowed = v; }, get() { return 'none'; }});
+            Object.defineProperty(dt, 'dropEffect', {configurable: true,
+                set(v) { seen.effect = v; }, get() { return 'none'; }});
+            dev.dispatchEvent(new DragEvent('dragstart',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            const over = new DragEvent('dragover',
+                {bubbles: true, cancelable: true, dataTransfer: dt});
+            document.body.dispatchEvent(over);
+            const drop = new DragEvent('drop',
+                {bubbles: true, cancelable: true, dataTransfer: dt});
+            document.body.dispatchEvent(drop);
+            const r = {on: window.__dcimDragOn === true,
+                       overPrevented: over.defaultPrevented,
+                       dropPrevented: drop.defaultPrevented,
+                       effect: seen.effect, allowed: seen.allowed};
+            document.dispatchEvent(new DragEvent('dragend',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            r.after = window.__dcimDragOn === false;
+            return r;
+        }""")
+        check("dragstart -> __dcimDragOn set (global drag-cursor handler)",
+              cur["on"], True)
+        check("dragover canceled page-wide (defaultPrevented on body)",
+              cur["overPrevented"], True)
+        check("dropEffect assigned 'move' during dragover -> drag cursor icon",
+              cur["effect"], "move")
+        check("effectAllowed assigned 'move' at dragstart (Firefox setData)",
+              cur["allowed"], "move")
+        check("drop outside any target canceled (no default action)",
+              cur["dropPrevented"], True)
+        check("dragend -> __dcimDragOn cleared", cur["after"], True)
 
         # v7.65: devices move between stocks with the "+" button or DnD.
         # state here: zz-view-stock (selected) holds zz-loose; stock2 holds
@@ -328,6 +446,37 @@ def test(page, errors) -> None:
         d = api("GET", f"/dcim/devices/{dev_in['id']}", tok=tok)
         check("DnD loose -> other stock section: device landed in stock2",
               d["stock_id"], stock2["id"])
+
+        # v8.x: a CHAINED drag starting from the DESTINATION table must work
+        # too — the whole name cell (padding included) is a drag source, not
+        # only the inner .row div; otherwise grabbing the cell edge finds no
+        # draggable ancestor and the browser falls back to TEXT SELECTION
+        chain = page.evaluate("""() => {
+            const tr = [...document.querySelectorAll(
+                '.stock-other-wrap tbody tr')]
+                .find(r => r.textContent.includes('zz-ins')
+                           && r.querySelector('.dcim-drag-dev'));
+            if (!tr) return null;
+            const tds = [...tr.querySelectorAll('td')];
+            const dt = new DataTransfer();
+            tds[0].dispatchEvent(new DragEvent('dragstart',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            const r = {td0drag: tds[0].getAttribute('draggable'),
+                       td1drag: tds[1] ? tds[1].getAttribute('draggable') : null,
+                       userSelect: getComputedStyle(tr).userSelect,
+                       stockDrag: window.__stockDrag === true};
+            document.dispatchEvent(new DragEvent('dragend',
+                {bubbles: true, cancelable: true, dataTransfer: dt}));
+            return r;
+        }""")
+        check("chained drag: moved row NAME cell is draggable (whole cell)",
+              chain["td0drag"], "true")
+        check("chained drag: moved row MODEL cell is draggable",
+              chain["td1drag"], "true")
+        check("chained drag: device row text is NOT selectable (no text "
+              "selection fallback)", chain["userSelect"], "none")
+        check("chained drag: dragstart on the NAME cell recognized "
+              "(__stockDrag)", chain["stockDrag"], True)
 
         # c) DnD: other-stock section -> the selected (green) card
         _dnd(page, '.stock-other-wrap .dcim-drag-dev', 'zz-ins',
@@ -378,6 +527,27 @@ def test(page, errors) -> None:
                       '.plan-space .stock-card-others');
                   return c ? c.innerText.includes('zz-view-stock2') : false;
               }"""), True)
+        # v8.x: the stock HEADER row in the others card reads like a category
+        # line — plain arrow on BOTH columns (name + count), no pointing hand
+        oc = page.evaluate("""() => {
+            const tr = [...document.querySelectorAll(
+                '.plan-space .stock-card-others tbody tr')]
+                .find(x => x.textContent.includes('zz-view-stock2')
+                           && !x.querySelector('.dcim-drag-dev'));
+            if (!tr) return null;
+            const td1 = tr.querySelectorAll('td')[1];
+            return {tr: getComputedStyle(tr).cursor,
+                    td1: td1 ? getComputedStyle(td1).cursor : null,
+                    row: tr.querySelector('.row')
+                        ? getComputedStyle(tr.querySelector('.row')).cursor
+                        : null};
+        }""")
+        check("others-card stock header row: <tr> cursor is default (no hand)",
+              oc["tr"], "default")
+        check("others-card stock header row: COUNT column cursor is default",
+              oc["td1"], "default")
+        check("others-card stock header row: NAME cell cursor is default",
+              oc["row"], "default")
         page.evaluate("""() => {
             const tr = [...document.querySelectorAll(
                 '.plan-space .stock-card-others tbody tr')]

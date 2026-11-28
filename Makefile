@@ -40,13 +40,18 @@ test-backend:  ## Run backend tests (SQLite, in-process, no Docker needed)
 	cd backend && uv sync --extra dev --quiet && uv run --extra dev pytest -q
 	@echo "==> backend: PASSED"
 
+test-worker:  ## Run the worker package tests (pure API client, httpx mock)
+	@echo "==> worker package tests (pytest)"
+	cd worker && uv sync --extra dev --quiet && uv run --extra dev pytest -q
+	@echo "==> worker: PASSED"
+
 test-frontend:  ## Byte-compile + i18n gate for the frontend (no runtime needed)
 	@echo "==> frontend gates (byte-compile + i18n)"
 	$(PY) -m compileall -q frontend/app shared/src
 	$(PY) scripts/check_i18n.py
 	@echo "==> frontend: PASSED"
 
-test: test-backend test-frontend  ## Run every check the CI runs (backend + frontend)
+test: test-backend test-worker test-frontend  ## Run every check the CI runs (backend + worker + frontend)
 	@echo "==> ALL TESTS PASSED"
 
 # ── Database migrations (Alembic owns the schema, backend/migrations/) ────
@@ -87,28 +92,36 @@ test-identity-ui:  ## Identity swap from a 2nd tab must reload the 1st tab's sta
 	  uv run --with playwright -- $(PY) scripts/identity_check.py
 
 E2E_PW ?= $(shell grep -E '^SEED_ADMIN_PASSWORD=' .env 2>/dev/null | cut -d= -f2)
-test-e2e:  ## DCIM end-to-end regression against the RUNNING stack (Playwright; password: .env, override: E2E_PW=...)
+# E2E loops run EVERY scenario (never stop at the first failure): each
+# scenario is independent and self-cleaning, so one red scenario must not
+# hide the state of the others. The target exits non-zero at the END if
+# at least one scenario failed, listing them.
+test-e2e:  ## DCIM end-to-end regression against the RUNNING stack (Playwright; password: .env, override: E2E_PW=...) — ALL scenarios run, fails at the end if any failed
 	@test -n "$(E2E_PW)" || (echo 'no SEED_ADMIN_PASSWORD in .env — run as: make test-e2e E2E_PW=<admin password>' && exit 2)
-	@for t in scripts/e2e/test_*.py; do \
+	@failed=""; for t in scripts/e2e/test_*.py; do \
 	  echo "===> $$t"; \
-	  PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
-	    uv run --with playwright -- $(PY) $$t || exit 1; \
-	done
-	@echo "==> E2E SUITE: PASSED"
+	  if PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
+	    uv run --with playwright -- $(PY) $$t; then :; \
+	  else echo "!!! SCENARIO FAILED: $$t"; failed="$$failed $$t"; fi; \
+	done; \
+	if [ -n "$$failed" ]; then echo "==> E2E SUITE: FAILED —$$failed"; exit 1; fi; \
+	echo "==> E2E SUITE: PASSED (all scenarios)"
 
 # Critical-path scenarios (~5 min): the ones that catch regressions in the
 # exact interactions that broke before (drag & drop, tree rowClick, blocked
 # delete). CI plays this on every push; the full suite stays on demand.
 E2E_SMOKE ?= test_rack_dot test_tree_clicks test_rack_delete_blocked
 
-test-e2e-smoke:  ## E2E critical path only (~5 min, RUNNING stack; same E2E_PW rules)
+test-e2e-smoke:  ## E2E critical path only (~5 min, RUNNING stack; same E2E_PW rules) — all smoke scenarios run, fails at the end if any failed
 	@test -n "$(E2E_PW)" || (echo 'no SEED_ADMIN_PASSWORD in .env — run as: make test-e2e-smoke E2E_PW=<admin password>' && exit 2)
-	@for t in $(E2E_SMOKE); do \
+	@failed=""; for t in $(E2E_SMOKE); do \
 	  echo "===> $$t"; \
-	  PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
-	    uv run --with playwright -- $(PY) scripts/e2e/$$t.py || exit 1; \
-	done
-	@echo "==> E2E SMOKE: PASSED"
+	  if PW="$(E2E_PW)" E2E_BASE=$${E2E_BASE:-http://localhost:8080} \
+	    uv run --with playwright -- $(PY) scripts/e2e/$$t.py; then :; \
+	  else echo "!!! SCENARIO FAILED: $$t"; failed="$$failed $$t"; fi; \
+	done; \
+	if [ -n "$$failed" ]; then echo "==> E2E SMOKE: FAILED —$$failed"; exit 1; fi; \
+	echo "==> E2E SMOKE: PASSED (all scenarios)"
 
 gate: check test-e2e-smoke  ## Everything CI enforces: quality gates + E2E smoke (RUNNING stack)
 	@echo "==> GATE: PASSED"
@@ -133,13 +146,19 @@ import-devicetypes:  ## Import the NetBox devicetype-library (models + images) i
 	SEED_PASSWORD=$${SEED_PASSWORD:?export SEED_PASSWORD (admin password) first} \
 	  $(PY) scripts/import_devicetype_library.py $(ARGS)
 
-check:  ## CI gate exactly as Gitea Actions runs it (compileall + i18n + ruff + pytest)
-	@echo "==> CI gate (compileall + i18n + ruff + pytest)"
-	$(PY) -m compileall -q backend/app frontend/app shared/src
-	$(PY) scripts/check_i18n.py
-	uvx ruff@0.17.3 check backend
-	cd backend && uv sync --extra dev --quiet && uv run --extra dev pytest -q
-	@echo "==> CI GATE: PASSED"
+# `check` runs EVERY gate (no early stop on the first failure) and exits
+# non-zero at the end if any of them failed — same contract as the CI
+# workflows (each step continue-on-error + a final verdict step).
+check:  ## CI gate (compileall + i18n + ruff + pytest backend + pytest worker) — ALL gates run, fails at the end if any failed
+	@echo "==> CI gate (compileall + i18n + ruff + pytest backend + pytest worker)"
+	@rc=0; \
+	$(PY) -m compileall -q backend/app frontend/app shared/src worker/app || { echo "!!! compileall FAILED"; rc=1; }; \
+	$(PY) scripts/check_i18n.py || { echo "!!! i18n FAILED"; rc=1; }; \
+	uvx ruff@0.17.3 check backend worker || { echo "!!! ruff FAILED"; rc=1; }; \
+	(cd backend && uv sync --extra dev --quiet && uv run --extra dev pytest -q) || { echo "!!! backend pytest FAILED"; rc=1; }; \
+	(cd worker && uv sync --extra dev --quiet && uv run --extra dev pytest -q) || { echo "!!! worker pytest FAILED"; rc=1; }; \
+	if [ $$rc -ne 0 ]; then echo "==> CI GATE: FAILED (see above)"; exit 1; fi; \
+	echo "==> CI GATE: PASSED"
 
 # ── Local development (uv, no Docker) ────────────────────────────────────────
 
@@ -147,8 +166,13 @@ dev-backend:  ## Run the API locally with auto-reload (SQLite fallback, INSECURE
 	cd backend && INSECURE_DEV=1 $${JWT_SECRET:-dev-secret-dev-secret-dev-secret-32ch} \
 	  uv run uvicorn app.main:app --reload --port 8000
 
-dev-worker:  ## Run one worker locally (needs a running backend DB)
-	cd backend && INSECURE_DEV=1 uv run python -m app.worker
+dev-worker:  ## Run one execution worker locally (API client only, no DB access; needs BACKEND_URL + WORKER_NAME + WORKER_API_KEY)
+	cd worker && uv sync --quiet && BACKEND_URL=$${BACKEND_URL:-http://localhost:8000} \
+	  WORKER_NAME=$${WORKER_NAME:?set WORKER_NAME} WORKER_API_KEY=$${WORKER_API_KEY:?set WORKER_API_KEY} \
+	  uv run python -m app.worker
+
+dev-scheduler:  ## Run the CRON scheduler locally (central component, keeps DB access)
+	cd backend && INSECURE_DEV=1 uv run python -m app.scheduler
 
 dev-frontend:  ## Run the NiceGUI frontend locally against the local backend
 	cd frontend/app && BACKEND_URL=http://localhost:8000 uv run python main.py

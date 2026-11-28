@@ -26,27 +26,18 @@ import urllib.error
 from playwright.sync_api import sync_playwright
 
 from _e2e import (api, check, cleanup_delete, click_tree_row, free_spot,
-                  login_token, nav, room_with_dims, run)
+                  login_token, nav, open_equip, room_with_dims, run)
 
 
 def _open_rack_view(page, room, rack) -> None:
-    nav(page, "/dcim/sites")
-    click_tree_row(page, room["name"], wait=15.0)
-    click_tree_row(page, rack["name"], wait=15.0)
-    page.evaluate("""() => {
-        const cards = [...document.querySelectorAll('.card.p-3')];
-        const c = cards[cards.length - 1];
-        const btn = [...c.querySelectorAll('button')].find(
-            x => x.querySelector('.q-icon')
-               && x.querySelector('.q-icon').textContent === 'dns');
-        if (btn) btn.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-    }""")
-    time.sleep(2.0)
+    # v8.x: the rack view is the 'equip' middle-pane mode (no more dialog)
+    open_equip(page, room["name"], rack["name"])
 
 
 def _stock_zone_text(page) -> str:
     return page.evaluate("""() => {
-        const z = document.querySelector('.q-dialog .stock-drop-zone');
+        const z = document.querySelector(
+            '.plan-space .rack-equip .stock-cards');
         return z ? z.innerText : '';
     }""")
 

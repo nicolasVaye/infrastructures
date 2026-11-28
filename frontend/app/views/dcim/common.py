@@ -205,13 +205,15 @@ def restore_dcim_state(state: dict, cache: dict) -> dict:
     if stock is not None:
         kind, default = 'stock', 'stock'
     elif rack is not None:
-        kind, default = 'rack', 'plan'
+        # v8.x: a restored rack selection lands in 'equip' mode (the rack
+        # view lives in the middle pane now)
+        kind, default = 'rack', 'equip'
     elif room is not None:
         kind, default = 'room', 'plan'
     else:
         kind, default = 'site', 'map'
     valid = {'site': ('map',), 'room': ('map', 'plan'),
-             'rack': ('map', 'plan'), 'stock': ('map', 'stock')}[kind]
+             'rack': ('map', 'plan', 'equip'), 'stock': ('map', 'stock')}[kind]
     mode = saved.get('mode')
     if mode not in valid:
         mode = app.storage.user.get(

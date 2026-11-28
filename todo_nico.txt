@@ -49,3 +49,7 @@ Les lignes soft-supprimées restent en base (invisibles via l'API) : prévoir un
 [X] dans la vue stock d'un stock, il faudrait matérialiser le contenu de ce stock dans une carte (dans ce stock) et 
     le contenu de pieces detachees libre dans une autre carte (pieces detachees libres), 
     et même si le stock est vide, il faut afficher la carte du stock et la carte des pieces detachees.
+
+
+jobs CI gitea et github KO ? 
+(modifier pur executer tous les jobs même si un KO alors pas blooquer les autres)
