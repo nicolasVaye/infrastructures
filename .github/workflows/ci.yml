@@ -51,12 +51,12 @@ jobs:
       - name: Ruff (backend + worker)
         id: ruff
         continue-on-error: true
-        # Pinned: a new major could widen the default rule set again and
-        # turn the gate red overnight (0.17 did). Bump deliberately.
-        uses: astral-sh/ruff-action@v3
-        with:
-          args: check backend worker
-          version: 0.17.3
+        # Same pinned invocation as Gitea/local (uvx ruff@0.17.3): the
+        # ruff-action's `version` input did NOT pin reliably on the GitHub
+        # runner and the step ran a different ruff than the gate. A new
+        # major could widen the default rule set and turn the gate red
+        # overnight (0.17 did) — bump deliberately.
+        run: uvx ruff@0.17.3 check backend worker
 
       - name: Backend tests (SQLite, in-process — whole suite, no -x)
         id: test-backend

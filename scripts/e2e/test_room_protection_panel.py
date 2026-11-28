@@ -8,7 +8,7 @@ share the same backend guard (DELETE /dcim/rooms/{id} -> 409):
 Each must refuse with the explanation toast and NO confirm dialog.
 Also verifies the nav-bar entry is "Sites & salles" (the former
 /dcim/racks page is merged into /dcim/sites since v8) and that assigning
-hardware through the rack view works from the properties panel (dns).
+hardware through the rack view (the v8.x 'equip' middle pane) works.
 """
 
 import json
@@ -18,7 +18,7 @@ from time import sleep
 from playwright.sync_api import sync_playwright
 
 from _e2e import (api, check, click_tree_row, finish, login_token, nav,
-                  open_admin)
+                  open_admin, open_equip)
 
 
 def _try_delete_room_ui(page) -> dict:
@@ -107,33 +107,26 @@ def test(page) -> None:
             dialog: [...document.querySelectorAll('.q-dialog')].length})""")
         check("sites tree: blocked toast", st2["blockedToast"], True)
         check("sites tree: no confirm dialog", st2["dialog"] > 0, False)
-        # 4. assign hardware from the rack properties panel: dns opens the
-        #    rack VIEW (with its catalog); a chip click racks the device.
+        # 4. assign hardware from the rack VIEW: since v8.x the rack view is
+        #    the 'equip' MIDDLE PANE (no more dialog) — select the room,
+        #    then a rack of that room, then the Équiper toggle (open_equip);
+        #    a click on a stock chip racks the device.
         dev = api("POST", "/dcim/devices", tok=tok, payload={
             "device_model_id": dev_model["id"], "hostname": "zz-assign",
             "status": "stock"})
-        nav(page, "/dcim/sites")
-        click_tree_row(page, room["name"])
-        click_tree_row(page, "A01")
-        page.evaluate("""() => {
-            const cards = [...document.querySelectorAll('.card.p-3')];
-            const c = cards[cards.length - 1];
-            const btn = [...c.querySelectorAll('button')].find(
-                x => x.querySelector('.q-icon')
-                   && x.querySelector('.q-icon').textContent === 'dns');
-            if (btn) btn.dispatchEvent(new MouseEvent('click',
-                                                      {bubbles: true}));
-        }""")
-        sleep(1.5)
+        rack = next(r for r in api("GET", "/dcim/racks", tok=tok)
+                    if r["room_id"] == room["id"])
+        open_equip(page, room["name"], rack["name"])
         opened = page.evaluate(
-            """() => [...document.querySelectorAll('.q-dialog')]
-                .some(d => d.innerText.includes('zz-assign'))""")
-        check("rack view shows the stock catalog", opened, True)
+            """() => {
+                const p = document.querySelector('.plan-space .rack-equip');
+                return p ? p.innerText.includes('zz-assign') : false;
+            }""")
+        check("rack view (equip pane) shows the stock catalog", opened, True)
         page.evaluate("""() => {
-            const d = document.querySelector('.q-dialog');
-            const chip = [...d.querySelectorAll('div')].find(
-                x => x.style.cursor === 'grab'
-                    && x.textContent.includes('zz-assign'));
+            const chip = [...document.querySelectorAll(
+                '.plan-space .rack-equip .stock-cards td.dcim-drag-dev')]
+                .find(x => x.textContent.includes('zz-assign'));
             if (chip) chip.dispatchEvent(new MouseEvent('click',
                                                         {bubbles: true}));
         }""")

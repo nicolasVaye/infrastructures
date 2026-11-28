@@ -2557,6 +2557,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         with ui.element('div').classes(
                 'card p-3 racks-tree-box sites-tree-box'
                 + (' plan-collapsed' if tree_coll else '')) \
+                .props(f'data-prev-w="{tree_w}"') \
                 .style(f'flex:0 0 {tree_eff}px;width:{tree_eff}px;'
                        'display:flex;flex-direction:column;'
                        'overflow:hidden;'):
@@ -2668,6 +2669,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         with ui.element('div').classes(
                 'card p-3 props-panel sites-props-box'
                 + (' plan-collapsed' if panel_coll else '')) \
+                .props(f'data-prev-w="{panel_w}"') \
                 .style(f'flex:0 0 {panel_eff}px;width:{panel_eff}px;'
                        'overflow-y:auto;'):
             with ui.element('div').classes('col-restore-hint'):

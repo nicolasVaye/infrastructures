@@ -59,7 +59,8 @@ def test(page) -> None:
         check("demo.sleep claimed by the local worker and succeeded",
               status, "succeeded")
 
-        actions = [r["action"] for r in api("GET", "/audit?limit=2000", tok=tok)]
+        # NB: the audit endpoint caps `limit` at 1000 (422 above that).
+        actions = [r["action"] for r in api("GET", "/audit?limit=1000", tok=tok)]
         check("audit contains secret_delivered", "secret_delivered" in actions, True)
 
         # the persisted outcome must be scrubbed (chantier 8)
@@ -104,11 +105,26 @@ def test(page) -> None:
         # --- browser: /jobs shows the succeeded job ------------------------
         nav(page, "/jobs")
         page.wait_for_timeout(1500)
-        check("demo.sleep row succeeded",
+        # /jobs is a kanban: each status column has a header row with the
+        # status label ("Réussi"…) and holds .card elements. The card shows
+        # "#<id>" — find it by job id, walk up to its column, check header.
+        check("demo job card sits in the succeeded column",
               page.evaluate(
-                  """() => [...document.querySelectorAll('tbody tr')]
-                      .some(r => r.textContent.includes('demo.sleep')
-                              && /réussi|succeeded/i.test(r.textContent))"""),
+                  """(jid) => {
+                      const card = [...document.querySelectorAll('.card')]
+                          .find(c => c.textContent.includes('#' + jid));
+                      if (!card) return false;
+                      let el = card.parentElement;
+                      while (el && el !== document.body) {
+                          const head = el.querySelector(':scope > .nicegui-row');
+                          if (head && /réussi|success|running|en cours|queued|file|failed|échou|cancelled|annul/i
+                                  .test(head.textContent)) {
+                              return /réussi|success/i.test(head.textContent);
+                          }
+                          el = el.parentElement;
+                      }
+                      return false;
+                  }""", job["id"]),
               True)
     finally:
         cleanup_delete(f"/job-secret-links/{link['id']}", tok)

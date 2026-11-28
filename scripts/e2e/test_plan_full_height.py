@@ -18,7 +18,16 @@ JS = """() => {
   const h = el => el ? Math.round(el.getBoundingClientRect().height) : null;
   const row = q('.plan-fullrow');
   const space = row && row.querySelector(':scope > .plan-space');
-  return {innerH: window.innerHeight, space: h(space),
+  // The Carte/Plan/Stock toggle row sits at the top of .plan-space; its
+  // TOTAL height (row + margin-bottom) is what the plan host gives up.
+  // Measured, not hardcoded: v7.65 made the row min-height:30px + mb-1.
+  let tog = null;
+  if (space) {
+    const t = space.querySelector('.nicegui-row');
+    if (t) tog = Math.round(t.getBoundingClientRect().height
+                           + parseFloat(getComputedStyle(t).marginBottom));
+  }
+  return {innerH: window.innerHeight, space: h(space), tog,
           host: h(q('.room-plan-host')), tree: h(q('.racks-tree-box')),
           wrap: h(q('.room-plan-wrap')),
           canvas: h(q('.room-plan-canvas')),
@@ -34,10 +43,10 @@ def test(page, errors) -> None:
     time.sleep(4)
     m1 = page.evaluate(JS)
     print("plan @900:", json.dumps(m1))
-    check("plan host fills the middle column (host == space - toggle)",
-          abs(m1["host"] - (m1["space"] - 23)) <= 6, True)
+    check("plan host fills the middle column (host == space - toggle row)",
+          abs(m1["host"] - (m1["space"] - m1["tog"])) <= 6, True)
     check("plan host as tall as the tree minus the toggle (full page height)",
-          abs(m1["host"] - (m1["tree"] - 23)) <= 6, True)
+          abs(m1["host"] - (m1["tree"] - m1["tog"])) <= 6, True)
     check("plan wrap fills most of the column (wrap > 60% of space)",
           m1["wrap"] > m1["space"] * 0.6, True)
     check("canvas fits the wrap at fit zoom (100%)",
@@ -50,7 +59,7 @@ def test(page, errors) -> None:
         m = page.evaluate(JS)
         print(f"plan @{hh}:", json.dumps(m))
         check(f"resize {hh}: wrap tracks the row height",
-              abs(m["wrap"] - (m["space"] - 23 - 81 - 48 - 32)) <= 24
+              abs(m["wrap"] - (m["space"] - m["tog"] - 81 - 48 - 32)) <= 24
               or m["wrap"] < m["space"], True)
         check(f"resize {hh}: canvas re-fit inside the wrap at 100%",
               m["canvas"] <= m["wrap"] + 2

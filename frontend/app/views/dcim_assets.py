@@ -691,7 +691,12 @@ _PLAN_JS = '''
     var cur = Math.round(el.getBoundingClientRect().width);
     var key = side + '-' + (page || 'racks');
     window.__planPrevColW = window.__planPrevColW || {};
+    // Previous width: the session var first, then the width PERSISTED at
+    // render time (data-prev-w) — after a reload the session var is gone
+    // and the strip click must restore the persisted width, not the
+    // hardcoded default.
     var prev = window.__planPrevColW[key]
+               || parseInt(el.getAttribute('data-prev-w'), 10)
                || (side === 'left' ? 340 : 320);
     var collapsing = cur > min + 8;
     var target = collapsing ? min : Math.max(min, Math.round(prev));

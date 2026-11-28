@@ -63,13 +63,15 @@ def test(page, errors) -> None:
         }""")
         check("equip pane stock cards open", bool(pane), True)
         # an elevation BLOCK carries data-u-start (a stock-card row is a
-        # <tr>, not a div) — use the attribute to tell them apart
+        # <tr>, not a div) — use the attribute to tell them apart. NB: a
+        # block WITH a device image has no text (v8.x image-only blocks),
+        # so we do NOT match on the hostname inside the block.
         block = page.evaluate("""() => {
             const blocks = [...document.querySelectorAll(
                 '.plan-space .rack-equip div[data-u-start]')];
-            return blocks.some(b => b.innerText.includes('zz-unrack'));
+            return blocks.some(b => b.getAttribute('data-u-start') === '1');
         }""")
-        check("racked block visible in the elevation", block, True)
+        check("racked block visible in the elevation (U1)", block, True)
         check("loose-spares card present as drop target", page.evaluate(
             "() => !!document.querySelector("
             "'.rack-equip .stock-card-loose.stock-drop-target')"),
@@ -77,9 +79,8 @@ def test(page, errors) -> None:
 
         # synthetic DnD: dragstart on the block, drop on the loose card
         page.evaluate("""() => {
-            const block = [...document.querySelectorAll(
-                '.plan-space .rack-equip div[data-u-start]')]
-                .find(b => b.innerText.includes('zz-unrack'));
+            const block = document.querySelector(
+                '.plan-space .rack-equip div[data-u-start="1"]');
             block.dispatchEvent(new Event('dragstart', {bubbles: true}));
             const card = document.querySelector(
                 '.rack-equip .stock-card-loose');
@@ -103,9 +104,8 @@ def test(page, errors) -> None:
         }""")
         check("device row back in the stock cards", row, True)
         block2 = page.evaluate("""() => {
-            const blocks = [...document.querySelectorAll(
-                '.plan-space .rack-equip div[data-u-start]')];
-            return blocks.some(b => b.innerText.includes('zz-unrack'));
+            return !!document.querySelector(
+                '.plan-space .rack-equip div[data-u-start]');
         }""")
         check("block gone from the elevation", block2, False)
 

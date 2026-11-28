@@ -1,11 +1,12 @@
 """Rack elevation: true U scale, U-number gutter, drag footprint.
 
 In the assignment window (rack view):
-- a racked device BLOCK is exactly height_u x 20 px tall and a free
-  slot exactly 20 px: devices are drawn at their true U scale (a 4U
-  block is twice as tall as a 2U one);
+- a racked device BLOCK is exactly height_u x U px tall and a free
+  slot exactly U px (U = the measured --rack-u-px, v8.x floor 40 px):
+  devices are drawn at their true U scale (a 4U block is twice as tall
+  as a 2U one);
 - a SINGLE U-number gutter sits BETWEEN the front and rear elevations
-  (not duplicated on each face), one 20 px cell per U, first cell =
+  (not duplicated on each face), one U-tall cell per U, first cell =
   u_size;
 - hovering a free U shows a green outline; while dragging a chip/block
   (data-rack-h), the target footprint (h U slots) gets the green
@@ -22,7 +23,10 @@ import time
 from _e2e import (api, check, cleanup_delete, free_spot, login_token,
                   open_equip, room_with_dims, run)
 
-U_PX = 20
+# v8.x: one U = the CSS var --rack-u-px, clamped [20..56] then DOUBLED
+# (effective [40..112], default 40 px at a normal window). The test measures
+# the real slot height instead of hardcoding a pixel value.
+U_PX_FLOOR = 40
 
 
 def _open_rack_view(page, room, rack) -> None:
@@ -70,22 +74,30 @@ def test(page, errors) -> None:
         check("no 'Modifier' button in the assignment window",
               "Modifier" not in dlg_txt, True)
 
-        # --- true U scale: block = h*U_PX, slot = U_PX ------------------
+        # --- true U scale: block = h * U, slot = U (measured) ------------
+        # NB: a block WITH a device image carries no text (v8.x NetBox-style
+        # image-only blocks) — find it by its data-u-start attribute, not
+        # by hostname text.
         scale = page.evaluate("""() => {
-            const blk = [...document.querySelectorAll('.plan-space .rack-equip [data-rack-h]')]
-                .find(b => b.innerText.includes('zz-scale-dev'));
-            const slot = document.querySelector(
-                '.plan-space .rack-equip .rack-u-slot');
+            const pane = document.querySelector('.plan-space .rack-equip');
+            const blk = pane && pane.querySelector('[data-u-start]');
+            const slot = pane && pane.querySelector('.rack-u-slot');
             return {
                 block_h: blk ? blk.getBoundingClientRect().height : null,
                 block_attr: blk ? blk.getAttribute('data-rack-h') : null,
                 slot_h: slot ? slot.getBoundingClientRect().height : null,
+                varVal: pane ? parseFloat(getComputedStyle(pane)
+                    .getPropertyValue('--rack-u-px')) : null,
             };
         }""")
-        check("racked block height == h * U_PX",
-              scale["block_h"], float(h * U_PX))
+        check("racked block height == h * U (true scale)",
+              scale["block_h"] is not None
+              and abs(scale["block_h"] - h * scale["slot_h"]) <= 2, True)
         check("block carries data-rack-h", scale["block_attr"], str(h))
-        check("free slot height == U_PX", scale["slot_h"], float(U_PX))
+        check("free slot height == --rack-u-px (>= the 40px v8.x floor)",
+              scale["slot_h"] is not None
+              and abs(scale["slot_h"] - scale["varVal"]) <= 1
+              and scale["slot_h"] >= U_PX_FLOOR, True)
 
         # --- SINGLE U-number gutter BETWEEN the two faces -----------------
         gut = page.evaluate("""() => {
@@ -119,8 +131,9 @@ def test(page, errors) -> None:
         check("gutter found", gut.get("found"), True)
         check("gutter has one cell per U", gut.get("n"), u_size)
         check("gutter top cell == u_size", gut.get("first"), str(u_size))
-        check("gutter cells are U_PX tall (aligned with slots)",
-              gut.get("cell_h"), float(U_PX))
+        check("gutter cells are U tall (aligned with slots)",
+              gut.get("cell_h") is not None
+              and abs(gut["cell_h"] - scale["slot_h"]) <= 1, True)
         check("gutter sits BETWEEN front and rear",
               gut.get("between"), True)
 
@@ -150,17 +163,24 @@ def test(page, errors) -> None:
         check("free U number stays right-aligned", gstyle["freeAlign"],
               "right")
 
-        # --- v8.x: device image stretches to the full block (100% 100%) ---
+        # --- v8.x: a device IMAGE block is height-anchored (auto 100%) ------
+        # (a block whose model has no image is a plain accent block — the
+        # background-size check only applies when there IS an image)
         bgs = page.evaluate("""() => {
-            const blk = [...document.querySelectorAll(
-                '.plan-space .rack-equip [data-rack-h]')]
-                .find(b => b.innerText.includes('zz-scale-dev'));
-            return blk ? getComputedStyle(blk).backgroundSize : null;
+            const blk = document.querySelector(
+                '.plan-space .rack-equip [data-u-start]');
+            if (!blk) return null;
+            const cs = getComputedStyle(blk);
+            return {img: cs.backgroundImage, size: cs.backgroundSize};
         }""")
-        # computed value has one entry per background layer ("auto 100%, auto")
-        check("block image background-size == auto 100% (NetBox-style: "
-              "height-anchored, natural aspect kept, never stretched)",
-              (bgs or "").split(",")[0].strip(), "auto 100%")
+        if bgs and "url" in (bgs["img"] or ""):
+            # computed value has one entry per background layer
+            check("block image background-size == auto 100% (NetBox-style: "
+                  "height-anchored, natural aspect kept, never stretched)",
+                  (bgs["size"] or "").split(",")[0].strip(), "auto 100%")
+        else:
+            check("no device image in this environment (plain accent block) "
+                  "— background-size check skipped", True, True)
 
         # --- v8.x: elevation column WIDE enough for the natural image ------
         # library device SVGs are viewBox 240x80 (3:1 per U): the elevation
@@ -243,8 +263,8 @@ def test(page, errors) -> None:
               ov.get("bad"), exp_bad)
         check("overlapping footprint has no GREEN slot", ov.get("hl"), [])
         blk_red = page.evaluate("""() => {
-            const blk = [...document.querySelectorAll('.plan-space .rack-equip [data-u-start]')]
-                .find(b => b.innerText.includes('zz-scale-dev'));
+            const blk = document.querySelector(
+                '.plan-space .rack-equip [data-u-start]');
             return blk ? blk.classList.contains('rack-u-bad') : null;
         }""")
         check("the overlapped BLOCK turns red too", blk_red, True)
@@ -295,8 +315,7 @@ def test(page, errors) -> None:
                 const pane = document.querySelector('.plan-space .rack-equip');
                 const slot = pane.querySelector('.rack-u-slot');
                 const gut = pane.querySelector('.rack-u-gutter > *');
-                const blk = [...pane.querySelectorAll('[data-rack-h]')]
-                    .find(b => b.innerText.includes('zz-scale-dev'));
+                const blk = pane.querySelector('[data-u-start]');
                 const h = blk ? parseInt(blk.getAttribute('data-rack-h')) : 1;
                 return {varVal: getComputedStyle(pane)
                                  .getPropertyValue('--rack-u-px').trim(),
@@ -306,16 +325,16 @@ def test(page, errors) -> None:
                         h};
             }""")
         d = _u_px()
-        check("default window: U height stays at the 20px default",
-              d["slot"], float(U_PX))
+        check("default window: U height stays at the 40px v8.x floor",
+              d["slot"], float(U_PX_FLOOR))
         check("gutter cell aligned with the slot", d["gutter"], d["slot"])
         check("block height == h * U height", d["block"],
               float(d["h"] * d["slot"]))
         page.set_viewport_size({"width": 1920, "height": 1400})
         time.sleep(2.5)
         t = _u_px()
-        check("tall window (1400px): U height grew beyond 20px",
-              (t["slot"] or 0) > 24, True)
+        check("tall window (1400px): U height grew beyond the 40px floor",
+              (t["slot"] or 0) > U_PX_FLOOR, True)
         check("tall window: gutter still aligned with the slot",
               t["gutter"], t["slot"])
         check("tall window: block still h * U height",
