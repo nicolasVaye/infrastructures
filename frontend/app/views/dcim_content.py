@@ -108,6 +108,7 @@ def content(page: str = 'overview') -> None:
         'site': None,                 # selected site (sites tab)
         'filter_site': None, 'filter_room': None,
         'search_device': '', 'filter_status': None, 'filter_owner': None,
+        'device_sort': [],            # multi-sort levels: [{'by': field, 'desc': bool}]
         'seen_counter': app.storage.user.get('dcim_refresh_counter', 0),
         'collapsed_sites': set(),   # tree table: sites whose rooms are folded
         'selected_rack': None,     # 2D room plan: rack selected in plan mode

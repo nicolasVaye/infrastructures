@@ -33,7 +33,7 @@ from playwright.sync_api import sync_playwright
 
 from _e2e import api, check, finish, login_token, open_admin
 
-PAGES = ['/', '/examples', '/dcim', '/dcim/sites',          '/dcim/devices', '/dcim/models', '/passwords', '/account',
+PAGES = ['/', '/examples', '/dcim', '/dcim/sites',          '/dcim/devices', '/dcim/devices-netbox', '/dcim/models', '/passwords', '/account',
          '/jobs', '/settings']
 
 # Immediate-effect buttons excluded from the blind sweep (phase A) —

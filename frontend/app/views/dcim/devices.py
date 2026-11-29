@@ -74,6 +74,26 @@ from views.dcim.common import (  # noqa: F401
 )
 from views.dcim.undo import push_edit, push_remove, push_restore
 
+# Multi-sort header cell. Quasar 2.18's QTable has NO native multi-column
+# sort (sortBy is a single string) — so columns are NOT 'sortable' and the
+# rows are sorted Python-side instead. This slot renders a clickable header:
+# plain click cycles asc -> desc -> off on a single level, SHIFT+click
+# appends/adjusts an extra level without touching the others. The active
+# sort state is injected into each column def (sort_rank / sort_desc) so the
+# slot can show the arrow + priority number.
+_HEADER_SORT_SLOT = '''
+    <q-th :props="props" class="cursor-pointer select-none"
+          @click="$parent.$emit('sort', {col: props.col.field, shift: $event.shiftKey})">
+        {{ props.col.label }}
+        <q-icon v-if="props.col.sort_rank"
+                :name="props.col.sort_desc ? 'arrow_downward' : 'arrow_upward'"
+                size="0.9rem" class="q-ml-xs"></q-icon>
+        <span v-if="props.col.sort_rank"
+              class="text-xs text-muted q-ml-xs">{{ props.col.sort_rank }}</span>
+        <q-tooltip>__HINT__</q-tooltip>
+    </q-th>
+'''
+
 # ================================================================ devices
 def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                 refreshers, state) -> None:
@@ -186,13 +206,46 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                    save_label=None if d else t('common.create'))
         dlg.open()
 
+    def _on_sort(e) -> None:
+        """Multi-sort levels kept in state['device_sort'] (priority order).
+        Plain click = single level cycling asc -> desc -> off;
+        Shift+click = add/adjust one level, leaving the others untouched."""
+        field = e.args['col']
+        shift = bool(e.args.get('shift'))
+        lst = state.setdefault('device_sort', [])
+        cur = next((s for s in lst if s['by'] == field), None)
+        if shift:
+            if cur is None:
+                lst.append({'by': field, 'desc': False})
+            elif cur['desc']:
+                lst.remove(cur)
+            else:
+                cur['desc'] = True
+        elif len(lst) == 1 and lst[0]['by'] == field:
+            if lst[0]['desc']:
+                lst.clear()
+            else:
+                lst[0]['desc'] = True
+        else:
+            lst[:] = [{'by': field, 'desc': False}]
+        devices_table.refresh()
+
     @ui.refreshable
     def devices_table() -> None:
         devices = _fetch_cached(cache, '/dcim/devices')
         racks = _fetch_cached(cache, '/dcim/racks')
         rack_name = {r['id']: r['name'] for r in racks}
+        rack_room = {r['id']: r['room_id'] for r in racks}
         stocks = _fetch_cached(cache, '/dcim/stocks') or []
         stock_name = {s['id']: s['name'] for s in stocks}
+        stock_room = {s['id']: s['room_id'] for s in stocks}
+        # Site/room columns: a device is located either through its rack
+        # (rack -> room -> site) or through its stock (stock -> room -> site).
+        rooms = _fetch_cached(cache, '/dcim/rooms') or []
+        room_name = {r['id']: r['name'] for r in rooms}
+        room_site = {r['id']: r['site_id'] for r in rooms}
+        sites = _fetch_cached(cache, '/dcim/sites') or []
+        site_name = {s['id']: s['name'] for s in sites}
 
         with ui.row().classes('items-center gap-2 mb-2 flex-wrap'):
             search = ui.input(t('dcim.search.hostname'),
@@ -240,14 +293,26 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
             cat_key, cat_icon = _CATEGORIES.get(
                 d.get('category'), ('dcim.cat.other', 'widgets'))
             label = d.get('hostname') or d.get('serial') or f"#{d['id']}"
+            room_id = None
+            if d.get('rack_id'):
+                room_id = rack_room.get(d['rack_id'])
+            elif d.get('stock_id'):
+                room_id = stock_room.get(d['stock_id'])
+            site_id = room_site.get(room_id) if room_id is not None else None
             device_rows.append({
                 'id': d['id'], 'device': d,
                 'hostname': label,
                 'model': f"{d.get('brand') or '?'} {d.get('model_name') or '?'}",
                 'category': t(cat_key), 'cat_icon': cat_icon,
                 'serial': d.get('serial') or '—',
+                'site': site_name.get(site_id) or '—',
+                'room': room_name.get(room_id) or '—',
                 'rack': rack_name.get(d.get('rack_id')) or t('dcim.not_racked'),
                 'stock': stock_name.get(d.get('stock_id')) or '—',
+                # u_sort drives the (numeric) column sort; the pretty text
+                # "12 (+2U)" is rendered by the body-cell-u slot.
+                'u_sort': d.get('rack_position_start')
+                          if d.get('rack_id') else None,
                 'u': f"{d.get('rack_position_start')} (+{d.get('height_u', 1)}U)"
                      if d.get('rack_id') else '—',
                 'owner': t('dcim.owner.operator') if d['owner_type'] == 'operator'
@@ -261,23 +326,64 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                      _act('delete', 'remove', 'negative')] if admin else
                     [_act('attach_file', 'files', 'info')]),
             })
+        # Multi-sort (Quasar QTable has no native multi-sort): annotate each
+        # column with its active sort level, then sort the rows Python-side —
+        # stable passes from the LOWEST priority to the highest, blanks
+        # always last in both directions.
+        sort_list = state.get('device_sort') or []
+        columns = [
+            {'name': 'hostname', 'label': t('dcim.col.hostname'),
+             'field': 'hostname', 'align': 'left'},
+            {'name': 'model', 'label': t('dcim.col.model'), 'field': 'model',
+             'align': 'left'},
+            {'name': 'category', 'label': t('dcim.col.category'), 'field': 'category',
+             'align': 'left'},
+            {'name': 'serial', 'label': t('dcim.col.serial'), 'field': 'serial',
+             'align': 'left'},
+            {'name': 'site', 'label': t('dcim.col.site'), 'field': 'site',
+             'align': 'left'},
+            {'name': 'room', 'label': t('dcim.col.room'), 'field': 'room',
+             'align': 'left'},
+            {'name': 'rack', 'label': t('dcim.col.rack'), 'field': 'rack',
+             'align': 'left'},
+            {'name': 'stock', 'label': t('dcim.col.stock'), 'field': 'stock',
+             'align': 'left'},
+            # Sort on the numeric U start (field=u_sort); the cell slot
+            # below renders the display text.
+            {'name': 'u', 'label': t('dcim.col.u'), 'field': 'u_sort',
+             'align': 'left'},
+            {'name': 'owner', 'label': t('dcim.col.owner'), 'field': 'owner',
+             'align': 'left'},
+            {'name': 'status', 'label': t('dcim.col.status'), 'field': 'status',
+             'align': 'left'},
+            # Actions are icons, not data — no sort header.
+            {'name': 'actions', 'label': '', 'field': 'actions', 'align': 'right'},
+        ]
+        by_field = {c['field']: c for c in columns}
+        for rank, s in enumerate(sort_list, 1):
+            c = by_field.get(s['by'])
+            if c is not None:
+                c['sort_rank'] = rank
+                c['sort_desc'] = bool(s['desc'])
+        for s in reversed(sort_list):
+            f, desc = s['by'], bool(s['desc'])
+            valued = [r for r in device_rows if r.get(f) is not None]
+            blanks = [r for r in device_rows if r.get(f) is None]
+            valued.sort(key=lambda r: r[f], reverse=desc)
+            device_rows = valued + blanks
         with ui.table(
-            columns=[
-                {'name': 'hostname', 'label': t('dcim.col.hostname'),
-                 'field': 'hostname', 'align': 'left', 'sortable': True},
-                {'name': 'model', 'label': t('dcim.col.model'), 'field': 'model', 'align': 'left'},
-                {'name': 'category', 'label': t('dcim.col.category'), 'field': 'category', 'align': 'left'},
-                {'name': 'serial', 'label': t('dcim.col.serial'), 'field': 'serial', 'align': 'left'},
-                {'name': 'rack', 'label': t('dcim.col.rack'), 'field': 'rack', 'align': 'left'},
-                {'name': 'stock', 'label': t('dcim.col.stock'), 'field': 'stock', 'align': 'left'},
-                {'name': 'u', 'label': t('dcim.col.u'), 'field': 'u', 'align': 'left'},
-                {'name': 'owner', 'label': t('dcim.col.owner'), 'field': 'owner', 'align': 'left'},
-                {'name': 'status', 'label': t('dcim.col.status'), 'field': 'status',
-                 'align': 'left', 'sortable': True},
-                {'name': 'actions', 'label': '', 'field': 'actions', 'align': 'right'},
-            ],
+            columns=columns,
             rows=device_rows, row_key='id',
         ).classes('w-full dcim-table') as table:
+            for c in columns:
+                if c['name'] != 'actions':
+                    table.add_slot(
+                        f"header-cell-{c['name']}",
+                        _HEADER_SORT_SLOT.replace('__HINT__', t('dcim.sort.hint')))
+            table.on('sort', _on_sort)
+            table.add_slot('body-cell-u', '''
+                <q-td :props="props">{{ props.row.u }}</q-td>
+            ''')
             table.add_slot('body-cell-status', '''
                 <q-td :props="props">
                     <span class="badge" :class="{

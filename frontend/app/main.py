@@ -365,6 +365,7 @@ from views import (
     job_secrets_content,
     job_sources_content,
 )
+from views.dcim import devices_netbox as devices_netbox_content
 import views.login_content  # noqa: F401  registers the /login route
 import views.oidc_callback_content  # noqa: F401  registers the /auth/oidc/callback route
 import views.change_password_content  # noqa: F401  registers the /change-password route
@@ -813,6 +814,7 @@ def root():
     '/dcim/sites' : dcim_sites_page,
     '/dcim/racks' : dcim_racks_page,   # legacy URL -> redirects to /dcim/sites
     '/dcim/devices': dcim_devices_page,
+    '/dcim/devices-netbox': dcim_devices_netbox_page,
     '/dcim/models': dcim_models_page,
     **{f'/demo-{i}': (lambda i=i: _localized(demo_content.content, i)) for i in range(2, 9)},
     '/passwords' : passwords,
@@ -925,6 +927,10 @@ def dcim_racks_page():
 
 def dcim_devices_page():
     dcim_page('devices')
+
+def dcim_devices_netbox_page():
+    """NetBox-style device list (visual comparison page)."""
+    _localized(devices_netbox_content.content)
 
 def dcim_models_page():
     dcim_page('models')

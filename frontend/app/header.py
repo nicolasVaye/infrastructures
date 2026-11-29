@@ -260,6 +260,7 @@ def frame(title: str, version: str, get_logo_func=None):
             add_nav_branch('/dcim', 'storage', 'nav.dcim', [
                 ('nav.dcim_sites',   '/dcim/sites'),
                 ('nav.dcim_devices', '/dcim/devices'),
+                ('nav.dcim_devices_netbox', '/dcim/devices-netbox'),
                 ('nav.dcim_models',  '/dcim/models'),
             ])
             from models.enums import UserRole as _Role
