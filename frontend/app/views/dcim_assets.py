@@ -825,7 +825,30 @@ _PLAN_JS = '''
     }, 250);
   };
 
+  // Observe the .room-plan-wrap itself: its SETTLED height is what the
+  // server-side fit scale must use. __planSizeRow measures right after
+  // setting the row height, but the wrap can still shrink a few px later
+  // (card header wrapping, rebuild) — a stale posted height made the
+  // canvas overflow the wrap at fit zoom on small viewports. The RO
+  // re-posts the settled value; __planPostPlanH's debounce (>5 px) and
+  // the refit click keep this loop-free.
+  window.__planObserveWrap = function () {
+    if (!window.ResizeObserver) { return; }
+    if (!window.__planWrapRO) {
+      window.__planWrapRO = new ResizeObserver(function () {
+        var w = document.querySelector('.room-plan-wrap');
+        if (w) { window.__planPostPlanH(Math.round(w.getBoundingClientRect().height)); }
+      });
+    }
+    var w = document.querySelector('.room-plan-wrap');
+    if (w && w.__planRO !== window.__planWrapRO) {
+      window.__planWrapRO.observe(w);
+      w.__planRO = window.__planWrapRO;
+    }
+  };
+
   window.__planSizeRow = function () {
+    window.__planObserveWrap();
     var row = document.querySelector('.plan-fullrow');
     if (!row) { return; }
     var tree = document.querySelector('.racks-tree-box');

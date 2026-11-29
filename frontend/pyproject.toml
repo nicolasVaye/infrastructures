@@ -22,4 +22,7 @@ infrastructures-shared = { path = "../shared", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
-testpaths = ["tests"]
+testpaths = ["app/tests"]
+# NiceGUI user-simulation plugin: entry point resolved relative to this file
+# (the app lives in app/, run as `cd app && python main.py` in prod).
+main_file = "app/main.py"

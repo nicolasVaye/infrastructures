@@ -92,8 +92,11 @@ def test(page, errors) -> None:
     prefs = (api("GET", "/me/ui-prefs", tok=tok) or {}).get("prefs") or {}
     check("collapse persisted in ui-prefs (dcim-collapsed-left-sites)",
           prefs.get("dcim-collapsed-left-sites"), True)
+    # On a FRESH database the width pref was never POSTed: it is None (the
+    # page renders the 340 default) — the invariant is "not overwritten by
+    # the 48px mini", i.e. None or the pre-collapse width.
     check("last real width kept in ui-prefs (not overwritten by 48)",
-          prefs.get("dcim-tree-width-sites"), w0)
+          prefs.get("dcim-tree-width-sites") in (None, w0), True)
 
     # 2b) the collapsed strip SURVIVES a reload (persisted state)
     page.reload()

@@ -6,13 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
-# POLITIQUE « tout exécuter » : aucun arrêt à la première erreur.
+# POLITIQUE « tout exécuter » : aucun arrêt à la première erreur, et les
+# DEUX stacks (GitHub + Gitea, .gitea/workflows/ci.yml) exécutent TOUS les
+# tests : compile + i18n + ruff + pytest backend + pytest worker + pytest
+# frontend (job quality) ET la suite E2E Playwright complète contre la
+# stack compose (job e2e — ubuntu-latest a Docker + compose v2 préinstallés).
 # Chaque étape de vérification a continue-on-error: true et un id ; une
 # étape finale "verdict" (if: always()) échoue le job si AU MOINS une
 # étape a échoué (steps.<id>.outcome == 'failure'). Un ruff rouge n'empêche
 # donc plus de voir le résultat des tests, et inversement.
-# (Le job e2e complet vit dans .gitea/workflows/ci.yml — runner self-hosted
-# avec Docker ; ici on joue le gate qualité, identique à Gitea.)
 
 jobs:
   quality:
@@ -29,7 +31,7 @@ jobs:
       - name: Byte-compile every package (syntax gate)
         id: compile
         continue-on-error: true
-        run: python -m compileall -q backend/app frontend/app shared/src worker/app
+        run: python -m compileall -q backend/app frontend/app frontend/conftest.py shared/src worker/app
 
       - name: i18n completeness check (en/de/fr, no duplicates)
         id: i18n
@@ -46,6 +48,12 @@ jobs:
         id: install-worker
         continue-on-error: true
         working-directory: worker
+        run: uv sync --extra dev
+
+      - name: Install frontend package + dev dependencies
+        id: install-frontend
+        continue-on-error: true
+        working-directory: frontend
         run: uv sync --extra dev
 
       - name: Ruff (backend + worker)
@@ -76,12 +84,118 @@ jobs:
           INSECURE_DEV: "1"
           JWT_SECRET: "ci-secret-ci-secret-ci-secret-ci-secret"
 
+      - name: Frontend tests (NiceGUI user simulation, no browser needed — whole suite)
+        id: test-frontend
+        continue-on-error: true
+        working-directory: frontend
+        run: uv run --extra dev pytest -q
+
       - name: Verdict — fail the job if ANY step above failed
         if: always()
         run: |
-          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }}"
+          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} install-frontend:${{ steps.install-frontend.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }} test-frontend:${{ steps.test-frontend.outcome }}"
           echo "step outcomes: $outcomes"
           case "$outcomes" in
             *failure*|*cancelled*) echo "==> QUALITY GATE: FAILED"; exit 1 ;;
           esac
           echo "==> QUALITY GATE: PASSED (all steps)"
+
+  # ── E2E: full Playwright suite against the real compose stack ────────────
+  # Same job as .gitea/workflows/ci.yml: BOTH stacks run ALL tests. The
+  # ubuntu-latest runner ships Docker + compose v2, so the CI port override
+  # (compose.ci.yaml, ports 18000/18080) works as-is; the job runs directly
+  # on the runner host, so "localhost" reaches the published ports.
+  e2e:
+    name: E2E against the real stack (Playwright, ALL scenarios)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v4
+
+      - name: Install Python
+        run: uv python install 3.12
+
+      - name: Install Playwright chromium (with OS deps)
+        run: uv run --with playwright -- python -m playwright install chromium --with-deps
+
+      # The fail-fast bootstrap refuses weak/placeholder secrets, so the CI
+      # job generates real ones — the CI database is disposable. The admin
+      # password is generated too and handed to the E2E suite via .env/E2E_PW.
+      - name: Generate CI .env (real secrets, disposable DB)
+        run: |
+          umask 137
+          pw="CI-e2e-$(openssl rand -hex 12)"
+          {
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "JOB_TOKEN_SECRET=$(openssl rand -hex 32)"
+            echo "STORAGE_SECRET=$(openssl rand -hex 32)"
+            echo "SEED_ADMIN_PASSWORD=$pw"
+            echo "VAULT_MASTER_KEY=$(head -c 32 /dev/urandom | base64 -w0)"
+            # Seed worker for the `local-worker` profile (E2E job execution):
+            # the bootstrap creates the worker, the hash only is stored.
+            echo "SEED_WORKER_API_KEY=$(openssl rand -hex 24)"
+            echo "UI_DEBUG=0"
+            # No mandatory 2FA in CI: the seed script and the E2E suite act
+            # as admin WITHOUT TOTP — with the default (1) every admin write
+            # answers 403 "Two-factor required" and `make seed-dcim` fails.
+            # test_2fa enrolls TOTP explicitly on the account itself, so the
+            # elevation flow is still covered.
+            echo "ADMIN_2FA_REQUIRED=0"
+          } > .env
+          echo "E2E_PW=$pw" >> "$GITHUB_ENV"
+
+      - name: Build + start the stack (CI port override + local-worker profile, wait for healthchecks)
+        run: COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml docker compose --profile local-worker up -d --build --wait --wait-timeout 300
+
+      # The job runs on the runner host itself: localhost reaches the
+      # published ports. The gateway fallback covers a docker executor.
+      - name: Find the reachable host + export the E2E targets
+        run: |
+          for host in localhost "$(ip route | awk '/default/ {print $3; exit}')"; do
+            [ -n "$host" ] || continue
+            if curl -sf --max-time 5 "http://$host:18000/health" > /dev/null; then
+              echo "E2E_BASE=http://$host:18080" >> "$GITHUB_ENV"
+              echo "E2E_API=http://$host:18000" >> "$GITHUB_ENV"
+              echo "stack reachable via $host"
+              exit 0
+            fi
+          done
+          echo "stack not reachable via localhost nor the default gateway" >&2
+          exit 1
+
+      # A FRESH stack seeds the admin with must_change_password=True: the
+      # E2E browser login would land on the forced change-password dialog
+      # instead of the app. Clear the flag once through the API (same
+      # password — the policy only requires the change to happen).
+      - name: Clear the seeded admin's must_change_password flag
+        run: |
+          pw="$E2E_PW"
+          tok=$(curl -sf -X POST "$E2E_API/auth/login" \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$pw\"}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+            "$E2E_API/me/password" \
+            -H "Authorization: Bearer $tok" \
+            -H 'Content-Type: application/json' \
+            -d "{\"new_password\":\"$pw\"}")
+          echo "password change: HTTP $code"
+          [ "$code" = "204" ] || exit 1
+
+      # The E2E scenarios target the EXAMPLE DCIM dataset ("Salle A1",
+      # rack models, device models...) — a fresh database has none.
+      - name: Seed the DCIM example dataset
+        run: SEED_PASSWORD="$E2E_PW" SEED_BASE="$E2E_API" make seed-dcim
+
+      # The Makefile loop runs EVERY scenario (no early exit) and exits
+      # non-zero at the end, listing the failed ones — one red scenario
+      # never hides the others. Teardown below runs regardless (always()).
+      - name: E2E — full suite, ALL scenarios (every push/PR, no input needed)
+        run: make test-e2e
+
+      - name: Tear the stack down
+        if: always()
+        run: >-
+          COMPOSE_FILE=docker-compose.yaml:compose.ci.yaml
+          docker compose --profile local-worker down -v --remove-orphans

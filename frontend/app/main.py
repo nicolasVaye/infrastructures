@@ -141,7 +141,12 @@ async def set_dcim_plan_height(request: Request) -> Response:
         height = int(payload.get('height', 420))
     except Exception:  # noqa: BLE001
         height = 420
-    height = max(200, min(2400, height))
+    # Floor 100 (was 200): the clamp must stay BELOW the smallest real wrap
+    # — at a short viewport the wrap can be ~180 px, and clamping the posted
+    # height to 200 made the fit canvas (posted-16) overflow the wrap at
+    # 100% zoom. The plan area scrolls/zooms anyway, a degenerate floor only
+    # breaks the fit invariant.
+    height = max(100, min(2400, height))
     from core.database import set_ui_pref
     set_ui_pref('dcim-plan-height', height)
     return Response(content='{"ok": true}', media_type='application/json')
@@ -365,15 +370,17 @@ import views.oidc_callback_content  # noqa: F401  registers the /auth/oidc/callb
 import views.change_password_content  # noqa: F401  registers the /change-password route
 from components import print_component
 
-# Config
-with open('config.json') as f:
+# Config (resolved next to this file so the app also boots from any cwd,
+# e.g. pytest's NiceGUI user-simulation which runs app/main.py via runpy)
+with open(Path(__file__).parent / 'config.json') as f:
     config = json.load(f)
 
 appName    = config["appName"]
 appVersion = config["appVersion"]
 appPort    = config["appPort"]
 
-app.add_static_files('/assets', 'assets')
+# Absolute (next to this file) so the app boots from any cwd (pytest simulation)
+app.add_static_files('/assets', str(Path(__file__).parent / 'assets'))
 
 
 # Progressive Web App: manifest, service worker and install/head tags.

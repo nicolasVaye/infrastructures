@@ -1,14 +1,13 @@
 """Shared pytest fixtures.
 
-Enables the NiceGUI testing plugin. The frontend is now a pure REST client of
-the backend, so there is no local database to isolate anymore; service-layer
-tests use a fake API session instead of HTTP calls.
+The NiceGUI testing plugin is enabled in the TOP-LEVEL frontend/conftest.py
+(pytest >= 8 refuses ``pytest_plugins`` in a non-top-level conftest). The
+frontend is a pure REST client of the backend, so there is no local database
+to isolate anymore; service-layer tests use a fake API session instead of
+HTTP calls.
 """
 
 import pytest
-
-# user_plugin provides the user-simulation fixtures without the full Selenium stack.
-pytest_plugins = ['nicegui.testing.user_plugin']
 
 
 class FakeApiSession:
@@ -25,7 +24,20 @@ class FakeApiSession:
         self.calls.append(('GET', path, kwargs.get('params')))
         return kwargs.get('returns', [])
     def post(self, path, **kwargs):
-        return self._record('POST', path, **kwargs)
+        self._record('POST', path, **kwargs)
+        if path == '/users':
+            # POST /users answers with the created user (UserOut) plus the
+            # one-time initial password — mirror that shape.
+            body = kwargs.get('json') or {}
+            return {
+                'id': 1,
+                'username': body.get('username'),
+                'role': body.get('role', 'user'),
+                'is_active': True,
+                'must_change_password': bool(body.get('must_change_password', True)),
+                'initial_password': 'one-time-password',
+            }
+        return {}
     def put(self, path, **kwargs):
         return self._record('PUT', path, **kwargs)
     def patch(self, path, **kwargs):

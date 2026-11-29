@@ -36,13 +36,24 @@ async def app_env(tmp_path, monkeypatch):
     from app.core import config
     config.get_settings.cache_clear()
     import app.core.db as db
-    db._engine = None
-    db._session_factory = None
+
+    async def _dispose_old() -> None:
+        # Close pooled aiosqlite connections BEFORE their event loop closes
+        # and before the next test swaps the engine — otherwise aiosqlite's
+        # worker thread raises "Event loop is closed" at GC time
+        # (PytestUnhandledThreadExceptionWarning on CI).
+        if db._engine is not None:
+            await db._engine.dispose()
+        db._engine = None
+        db._session_factory = None
+
+    await _dispose_old()
 
     from app.bootstrap import ensure_schema
     await ensure_schema()
     from app.main import app
-    return app
+    yield app
+    await _dispose_old()
 
 
 @pytest.fixture

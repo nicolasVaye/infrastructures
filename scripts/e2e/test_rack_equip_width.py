@@ -39,6 +39,7 @@ def _measure(page) -> dict:
             uPx: uPx,
             blockW: r(block),
             blockBg: block ? getComputedStyle(block).backgroundSize : null,
+            blockImg: block ? getComputedStyle(block).backgroundImage : null,
             stock: r(q('.rack-equip-stock')),
             card: r(q('.rack-equip .stock-card-loose')),
             table: r(q('.rack-equip .stock-card-loose table.q-table')),
@@ -75,9 +76,16 @@ def test(page, errors) -> None:
             check(f"{w}: elevation width >= 3 x U-slot height "
                   f"(elev={m['elev']}, slotH={m['slotH']})",
                   (m["elev"] or 0) >= 3 * (m["slotH"] or 0) - 2, True)
-        check("1920: block image background-size is 'auto 100%' "
-              "(height-anchored, aspect preserved), not a stretch",
-              (w1920["blockBg"] or "").split(",")[0].strip(), "auto 100%")
+        # Only meaningful when the block HAS a device image — on a fresh
+        # seed whose device model matches no library image, the block is a
+        # plain accent fill (backgroundSize 'auto').
+        if "url" in (w1920["blockImg"] or ""):
+            check("1920: block image background-size is 'auto 100%' "
+                  "(height-anchored, aspect preserved), not a stretch",
+                  (w1920["blockBg"] or "").split(",")[0].strip(), "auto 100%")
+        else:
+            check("1920: no library image for this model (plain accent "
+                  "block) — background-size check skipped", True, True)
         check("1920: block fills the elevation column width",
               abs((w1920["blockW"] or 0) - (w1920["elev"] or 0)) <= 2, True)
         check("1920: facade column wide again (> 320px, old 260px fix)",
