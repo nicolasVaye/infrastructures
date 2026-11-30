@@ -311,11 +311,20 @@ def test(page, errors) -> None:
     check("valid query: no error toast", s["toasts"] == [])
 
     search(page, "zzzzqqqqxyz")
-    time.sleep(4.0)
+    # bogus query: Photon (5 s leash) + Nominatim in parallel, then the hit
+    # fallback — the toast can take ~6 s to appear, and only lives 4 s:
+    # wait for it to APPEAR instead of sleeping a fixed time
+    try:
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('.toast .toast-message')]"
+            ".some(t => /Aucun|result/i.test(t.textContent))",
+            timeout=15000)
+        toast_seen = True
+    except Exception:
+        toast_seen = False
     s = page.evaluate(STATE_JS)
     print("bogus:", s)
-    check("bogus query: localized no-result toast",
-          any("Aucun" in t or "result" in t.lower() for t in s["toasts"]))
+    check("bogus query: localized no-result toast", toast_seen)
 
     search(page, "Marseille")
     time.sleep(8.0)

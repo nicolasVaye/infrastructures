@@ -11,6 +11,8 @@ from typing import Callable
 
 from nicegui import ui
 
+import ui_kit
+
 from services import i18n
 from services.user_service import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, password_requirements
 
@@ -28,12 +30,12 @@ class PasswordChangeForm:
 
         with ui.element('div').classes('w-full'):
             i18n.bind(ui.label().classes('field-label'), new_label_key)
-            self.new_pw = ui.input(password=True, password_toggle_button=True) \
+            self.new_pw = ui_kit.input(password=True, password_toggle_button=True) \
                 .classes('w-full').props(f'outlined dense maxlength={MAX_PASSWORD_LENGTH}')
 
         with ui.element('div').classes('w-full'):
             i18n.bind(ui.label().classes('field-label'), confirm_label_key)
-            self.confirm_pw = ui.input(password=True, password_toggle_button=True) \
+            self.confirm_pw = ui_kit.input(password=True, password_toggle_button=True) \
                 .classes('w-full').props(f'outlined dense maxlength={MAX_PASSWORD_LENGTH}')
             if on_submit is not None:
                 self.confirm_pw.on('keydown.enter', lambda: on_submit())
@@ -47,7 +49,7 @@ class PasswordChangeForm:
     def _render_checklist(self) -> None:
         for key, ok in password_requirements(self.new_pw.value or ''):
             with ui.row().classes('items-center gap-2'):
-                ui.icon('check_circle' if ok else 'radio_button_unchecked', size='1rem') \
+                ui_kit.icon('check_circle' if ok else 'radio_button_unchecked', size='1rem') \
                     .classes('text-positive' if ok else 'text-muted')
                 label = ui.label().classes('text-xs ' + ('text-positive' if ok else 'text-muted'))
                 if key == 'password.req.length':
@@ -58,7 +60,7 @@ class PasswordChangeForm:
         match = self.passwords_match()
         has_confirm = bool(self.confirm_pw.value)
         with ui.row().classes('items-center gap-2'):
-            ui.icon('check_circle' if match else 'radio_button_unchecked', size='1rem') \
+            ui_kit.icon('check_circle' if match else 'radio_button_unchecked', size='1rem') \
                 .classes('text-positive' if match else 'text-muted')
             i18n.bind(
                 ui.label().classes(

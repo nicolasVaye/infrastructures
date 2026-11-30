@@ -10,6 +10,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -578,7 +580,7 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         room = _plan_room()
         if room is None or not (room.get('width_m') and room.get('length_m')):
             with ui.row().classes('items-center gap-2 mb-2 w-full'):
-                ui.icon('grid_on', size='0.9rem').classes('text-muted')
+                ui_kit.icon('grid_on', size='0.9rem').classes('text-muted')
                 ui.label(t('dcim.plan.title')).classes('card-title')
             with ui.element('div').classes('room-plan-wrap plan-space').style(
                     'flex:1 1 auto;min-height:0;min-width:0;display:flex;'
@@ -605,19 +607,19 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             with ui.row().classes(
                     'items-center justify-between w-full mb-2 gap-2'):
                 with ui.row().classes('items-center gap-2'):
-                    ui.icon('grid_on', size='0.9rem').classes('text-muted')
+                    ui_kit.icon('grid_on', size='0.9rem').classes('text-muted')
                     ui.label(f"{room['name']} — {W:g} m × {L:g} m") \
                         .classes('card-title')
                 with ui.row().classes('items-center gap-1'):
-                    ui.button(icon='remove', on_click=lambda: _zoom(1 / 1.25)) \
+                    ui_kit.button(icon='remove', on_click=lambda: _zoom(1 / 1.25)) \
                         .props('flat dense round').tooltip(t('dcim.plan.zoom_out'))
                     ui.label(f"{int(state.get('plan_zoom', 1.0) * 100)}%") \
                         .classes('text-xs text-muted plan-zoom-label') \
                         .style('min-width:38px;text-align:center;')
-                    ui.button(icon='add', on_click=lambda: _zoom(1.25)) \
+                    ui_kit.button(icon='add', on_click=lambda: _zoom(1.25)) \
                         .props('flat dense round').tooltip(t('dcim.plan.zoom_in'))
                     if state.get('plan_zoom', 1.0) != 1.0:
-                        ui.button(icon='fit_screen', on_click=lambda: _zoom(0)) \
+                        ui_kit.button(icon='fit_screen', on_click=lambda: _zoom(0)) \
                             .props('flat dense round') \
                             .tooltip(t('dcim.plan.zoom_fit'))
                 with ui.row().classes('items-center gap-2'):
@@ -639,7 +641,7 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                         ('keyboard_arrow_left', -1, 0),
                                         ('keyboard_arrow_right', 1, 0),
                                         ('keyboard_arrow_down', 0, 1)):
-                                    ui.button(icon=_icon) \
+                                    ui_kit.button(icon=_icon) \
                                         .props('flat dense round size=10px') \
                                         .on_click(lambda _e, dx=_dx, dy=_dy:
                                                   _nudge_selected(
@@ -662,7 +664,7 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                     .tooltip(t('dcim.plan.nudge_step_hint'))
                         # Add rack: ABOVE the property panel (the
                         # header's right end sits over the panel).
-                        ui.button(t('dcim.rack.add'), icon='add',
+                        ui_kit.button(t('dcim.rack.add'), icon='add',
                                   on_click=lambda _e:
                                       _add_rack_dialog()) \
                             .props('no-caps') \
@@ -698,11 +700,11 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 # Wheel zoom is CLIENT-side (_PLAN_JS): this hidden
                 # button is its commit channel — one rebuild after
                 # the gesture, at the exact zoom already displayed.
-                ui.button(on_click=_commit_zoom) \
+                ui_kit.button(on_click=_commit_zoom) \
                     .classes('plan-zoom-commit').style('display:none')
                 # Resize re-fit channel (clicked by _PLAN_JS when the
                 # measured plan area changed at fit zoom).
-                ui.button(on_click=_refit) \
+                ui_kit.button(on_click=_refit) \
                     .classes('plan-refit').style('display:none')
                 if admin:
                     # Room EDGES, ALL FOUR SIDES: drag to resize the
@@ -922,15 +924,15 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         ])
 
         ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui.input(value=rack['name']) \
+        name = ui_kit.input(value=rack['name']) \
             .props('outlined dense').classes('w-full')
         ui.label(t('dcim.col.status')).classes('field-label')
-        status = ui.select(
+        status = ui_kit.select(
             ['active', 'reserved', 'decommissioned', 'zrr'],
             value=rack['status']) \
             .props('outlined dense').classes('w-full')
         ui.label(t('dcim.col.owner')).classes('field-label')
-        owner = ui.select(
+        owner = ui_kit.select(
             {'operator': t('dcim.owner.operator'),
              'tenant': t('dcim.owner.tenant')},
             value=rack.get('owner_type', 'operator')) \
@@ -977,11 +979,11 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 'card-footer justify-between' if admin
                 else 'card-footer justify-end'):
             if admin:
-                ui.button(t('dcim.delete'), icon='delete',
+                ui_kit.button(t('dcim.delete'), icon='delete',
                           on_click=_do_delete) \
                     .props('no-caps outline color=negative') \
                     .classes('button button-ghost')
-            save_btn = ui.button(t('common.save'), icon='save',
+            save_btn = ui_kit.button(t('common.save'), icon='save',
                                  on_click=_save) \
                 .props('no-caps').classes('button button-primary')
             save_btn.disable()
@@ -1006,10 +1008,10 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         _stocks_section(cache, room, admin, on_change=_refresh_views)
 
         ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui.input(value=room['name']) \
+        name = ui_kit.input(value=room['name']) \
             .props('outlined dense').classes('w-full')
         ui.label(t('dcim.col.kind')).classes('field-label')
-        kind = ui.select(
+        kind = ui_kit.select(
             {'room': t('dcim.kind.room'),
              'datacenter': t('dcim.kind.datacenter')},
             value=room['kind']) \
@@ -1028,7 +1030,7 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             # SPATIAL properties never ride the buffered form: the
             # dedicated dimensions dialog (explicit resize) and the
             # plan's draggable edges own them, with an immediate save.
-            ui.button(t('dcim.plan.edit_dims'), icon='straighten',
+            ui_kit.button(t('dcim.plan.edit_dims'), icon='straighten',
                       on_click=lambda: _room_dims_dialog(room)) \
                 .props('no-caps outline') \
                 .classes('button button-secondary w-full')
@@ -1061,11 +1063,11 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 'card-footer justify-between' if admin
                 else 'card-footer justify-end'):
             if admin:
-                ui.button(t('dcim.delete'), icon='delete',
+                ui_kit.button(t('dcim.delete'), icon='delete',
                           on_click=_do_delete) \
                     .props('no-caps outline color=negative') \
                     .classes('button button-ghost')
-            save_btn = ui.button(t('common.save'), icon='save',
+            save_btn = ui_kit.button(t('common.save'), icon='save',
                                  on_click=_save) \
                 .props('no-caps').classes('button button-primary')
             save_btn.disable()

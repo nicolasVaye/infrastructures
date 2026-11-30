@@ -3,6 +3,30 @@
 Objectif : rendre la montée de version NiceGUI/Quasar (ex. vers 4.1.x) la plus
 indolore possible en gelant le couplage actuel et en interdisant qu'il croisse.
 
+## Le modèle en 3 couches (views → components → ui_kit → nicegui)
+
+```
+views/  ──►  components/  ──►  ui_kit  ──►  nicegui/ui
+(pages)      (templates composés)   (primitives wrappés)   (seul contact NiceGUI)
+```
+
+- **`ui_kit`** : seul module autorisé à appeler `ui.<widget>` (wrappers
+  passe-plats + `testid=`/`mark=`). Si NiceGUI 4 change une API, c'est le
+  seul fichier à retoucher.
+- **`components/`** : bibliothèque de templates composés, construits
+  **uniquement** sur `ui_kit` (`dialogs.py`, `edit_dialog.py`,
+  `notifications.py`, `buttons.py`, `pager.py`, `tree_table.py`, …).
+  - `components/buttons.py` : `btn(text, variant='primary'|'secondary'|'outline'|'ghost'|'danger'|'success', size=..., testid=...)` — la charte des boutons en un seul endroit (classes `button button-*` de global-css.css + `no-caps`).
+  - `components/notifications.py` : `notify_success/error/warning/info(...)` au-dessus de `notify(...)`.
+  - `EditDialog.focus_on_open(control)` : focus automatique d'un champ à l'ouverture d'une popup (`run_method('focus')` après `open()` — l'attribut natif `autofocus` ne se déclenche pas dans un QDialog affiché dynamiquement).
+- **`views/`** : pages uniquement — widgets via `components` ou `ui_kit`.
+- Exceptions : conteneurs de layout purs (`ui.row/column/element/space/html/label/timer`) et annotations de type (`-> ui.button`) restent autorisés partout.
+
+Règles appliquées par `test_ui_conventions.py` : aucun `ui.dialog(` brut hors
+`components/` (toute popup est un template), aucun appel wrappé brut dans
+`components/` (ils sont 100 % `ui_kit`), règle par fichier + ratchets pour le
+reste de `views/`.
+
 ## Pourquoi
 
 NiceGUI s'appuie sur Quasar. Ce projet touche aux classes internes de Quasar
@@ -32,28 +56,24 @@ sélecteurs.
 
 ## Le garde-fou : tests de conformité
 
-`frontend/app/tests/test_ui_conventions.py` (tourne dans `make check` et la
-CI, job frontend) combine deux mécanismes :
+`frontend/app/tests/test_ui_conventions.py` (step CI dédié `ui-conventions`
+dans le job `quality` GitHub + Gitea, et étape dédiée dans `make check`)
+combine deux mécanismes :
 
-1. **Règle par fichier** — tout fichier PAS dans une liste `LEGACY_*` doit
-   être conforme (les fichiers historiques y sont, en attendant d'être
-   migrés).
-2. **Ratchet global** — les constantes `MAX_*` (appels `ui.*` bruts,
-   sélecteurs `.q-*` dans app/e2e/CSS) ne peuvent que diminuer.
+1. **Règle par fichier** — **migration terminée** : `LEGACY_RAW_CALL_FILES`
+   est vide et `MAX_RAW_UI_CALLS = 0` → tout fichier de `frontend/app` doit
+   créer ses widgets via `ui_kit` (un seul appel brut `ui.<widget>(` échoue).
+   Règles dédiées : aucun `ui.dialog(` hors `components/`, et `components/`
+   100 % `ui_kit`. Les `.q-*` restent ratchetés via `LEGACY_APP_Q_FILES` /
+   `LEGACY_E2E_Q_FILES` + `MAX_APP_Q_SELECTORS` / `MAX_E2E_Q_SELECTORS` /
+   `MAX_CSS_Q_SELECTORS` (travail restant : remplacer les sélecteurs JS/e2e
+   legacy par des `data-testid`).
+2. **Ratchet global** — les constantes `MAX_*` ne peuvent que diminuer.
 
-### Workflow de migration d'un fichier (ex. `views/dcim/devices.py`)
-
-1. Remplacer `ui.button(` → `ui_kit.button(` + `testid=` sur les éléments
-   ciblés par des e2e ; remplacer les sélecteurs JS `.q-*` par
-   `[data-testid=...]`.
-2. Dans `test_ui_conventions.py` : retirer le fichier de `LEGACY_RAW_CALL_FILES`
-   / `LEGACY_APP_Q_FILES` / `LEGACY_E2E_Q_FILES` et baisser le `MAX_*`
-   correspondant du nombre d'occurrences supprimées.
-3. `make check` + e2e des pages concernées (`make test-e2e` ou scénario ciblé).
-
-Preuve que le pattern marche : `frontend/app/views/dcim/devices_netbox.py`
-est 100 % migré (ui_kit + 22 `data-testid` : `nb-table`, `nb-search`,
-`nb-filter-*`, `nb-apply`, `nb-prev/next`, `nb-export`, `nb-add`...).
+Historique : `views/dcim/devices_netbox.py` a été le pilote (ui_kit + 22
+`data-testid`), puis migration mécanique de toutes les vues + `header.py`
+(347 appels) + `components/` (22 appels) en une vague, validée par
+`make check` + la suite e2e.
 
 ## Runbook de l'upgrade elle-même (étape 3b, à faire le jour J)
 

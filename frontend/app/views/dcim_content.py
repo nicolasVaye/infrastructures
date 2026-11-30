@@ -23,6 +23,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -214,7 +216,7 @@ def content(page: str = 'overview') -> None:
                     'flex:1;min-width:150px;padding:16px 22px;'
                     'border-right:1px solid var(--border)'):
                 with ui.row().classes('items-center gap-2 mb-1'):
-                    ui.icon(icon).style(f'font-size:1rem;color:{color}')
+                    ui_kit.icon(icon).style(f'font-size:1rem;color:{color}')
                     ui.label(label).classes('label-text')
                 ui.label(str(value)).classes('text-2xl font-bold')
                 if hint:
@@ -306,7 +308,7 @@ def content(page: str = 'overview') -> None:
                                    precheck=('/dcim/racks', 'room_id'))
 
     def _attachments_dialog(entity_type: str, entity_id: int, label: str) -> None:
-        with _dialog_scope(), ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+        with _dialog_scope(), ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                 .style('min-width:480px;max-width:580px'):
             ui.label(t('dcim.files.title').format(label=label)).classes('section-title')
 
@@ -322,11 +324,11 @@ def content(page: str = 'overview') -> None:
                             icon = {'quote': 'request_quote', 'po': 'shopping_cart',
                                     'maintenance': 'build', 'invoice': 'receipt'} \
                                 .get(a['kind'], 'description')
-                            ui.icon(icon, size='1rem').classes('text-muted')
+                            ui_kit.icon(icon, size='1rem').classes('text-muted')
                             ui.label(a['filename']).classes('text-sm')
                             _badge(a['kind'], 'badge-info')
                         with ui.row().classes('items-center gap-0'):
-                            ui.button(icon='download',
+                            ui_kit.button(icon='download',
                                       on_click=lambda _, aid=a['id']:
                                       ui.download(f'/dcim-attachment/{aid}')) \
                                 .props('flat dense round').tooltip(t('dcim.files.download'))
@@ -337,7 +339,7 @@ def content(page: str = 'overview') -> None:
                                                             danger=True):
                                         if _call('delete', f'/dcim/attachments/{aid}'):
                                             files.refresh()
-                                ui.button(icon='delete', color='negative',
+                                ui_kit.button(icon='delete', color='negative',
                                           on_click=_rm).props('flat dense round')
 
             files()
@@ -345,7 +347,7 @@ def content(page: str = 'overview') -> None:
             if admin:
                 ui.element('div').classes('divider my-2')
                 ui.label(t('dcim.files.upload')).classes('text-sm text-muted')
-                kind = ui.select(
+                kind = ui_kit.select(
                     {'quote': t('dcim.files.kind.quote'), 'po': t('dcim.files.kind.po'),
                      'maintenance': t('dcim.files.kind.maintenance'),
                      'invoice': t('dcim.files.kind.invoice')},
@@ -367,7 +369,7 @@ def content(page: str = 'overview') -> None:
                     .props('flat bordered dense multiple').classes('w-full')
 
             with ui.row().classes('justify-end'):
-                ui.button(t('common.close'), on_click=dialog.close) \
+                ui_kit.button(t('common.close'), on_click=dialog.close) \
                     .props('no-caps').classes('button button-secondary')
         dialog.open()
 
@@ -382,7 +384,7 @@ def content(page: str = 'overview') -> None:
             racks = _fetch('/dcim/racks')
             if not racks:
                 with ui.column().classes('card w-full items-center gap-2 p-8'):
-                    ui.icon('inbox', size='2rem').classes('text-muted')
+                    ui_kit.icon('inbox', size='2rem').classes('text-muted')
                     ui.label(t('dcim.empty_racks')).classes('text-muted')
                 return
             with ui.row().classes('gap-4 items-start w-full flex-wrap'):
@@ -398,7 +400,7 @@ def content(page: str = 'overview') -> None:
                             'cursor:pointer').on('click', lambda _, r=rack: _rack_visual(r)):
                         with ui.row().classes('items-center justify-between mb-2'):
                             with ui.row().classes('items-center gap-2'):
-                                ui.icon('view_column', size='0.9rem').classes('text-muted')
+                                ui_kit.icon('view_column', size='0.9rem').classes('text-muted')
                                 ui.label(rack['name']).classes('font-semi text-sm')
                             _owner_cell(rack)
                         with ui.element('div').style(

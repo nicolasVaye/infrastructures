@@ -13,6 +13,8 @@ from typing import Callable
 
 from nicegui import ui
 
+import ui_kit
+
 from services import i18n
 
 
@@ -56,7 +58,7 @@ def dropzone(
 
     with ui.element('div').classes('dropzone'):
         with ui.column().classes('dropzone__content'):
-            ui.icon(icon).classes('dropzone__icon')
+            ui_kit.icon(icon).classes('dropzone__icon')
             i18n.bind(ui.label().classes('dropzone__title'), title_key)
             i18n.bind(ui.label().classes('dropzone__hint'), hint_key)
         upload = ui.upload(on_upload=_handle_upload, on_rejected=_on_rejected,

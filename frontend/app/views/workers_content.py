@@ -13,6 +13,8 @@ import json
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.elevation import handle_write_error
@@ -96,20 +98,20 @@ def content() -> None:
 
     def _show_api_key_once(api_key: str) -> None:
         """The one-time api_key dialog — copy button, never persisted."""
-        with ui.dialog() as dlg, ui.column().classes('card gap-3 p-6') \
+        with ui_kit.dialog() as dlg, ui.column().classes('card gap-3 p-6') \
                 .style('min-width: 460px;'):
             ui.label(t('workers.key_title')).classes('card-title')
             ui.label(t('workers.key_hint')).classes('text-sm text-muted')
             with ui.row().classes('w-full items-center gap-2'):
-                ui.input(value=api_key).props('readonly outlined dense') \
+                ui_kit.input(value=api_key).props('readonly outlined dense') \
                     .classes('flex-1').style('font-family: monospace;')
-                ui.button(icon='content_copy', on_click=lambda: (
+                ui_kit.button(icon='content_copy', on_click=lambda: (
                     ui.run_javascript('navigator.clipboard.writeText('
                                       + json.dumps(api_key) + ')'),
                     notify(t('workers.copied'), type='positive'))) \
                     .props('flat dense round').tooltip(t('workers.copy'))
             with ui.row().classes('w-full justify-end'):
-                ui.button(t('common.close'), on_click=dlg.close).classes('button button-primary')
+                ui_kit.button(t('common.close'), on_click=dlg.close).classes('button button-primary')
         dlg.open()
 
     def _edit_dialog(row: dict) -> None:
@@ -183,12 +185,12 @@ def content() -> None:
         workers = _fetch_workers()
         health = _fetch_health() or {}
         with ui.row().classes('w-full justify-end'):
-            ui.button(t('workers.create'), icon='add', on_click=_create_dialog) \
+            ui_kit.button(t('workers.create'), icon='add', on_click=_create_dialog) \
                 .classes('button button-primary')
 
         # health strip
         with ui.element('div').classes('card w-full p-4 mb-4 flex gap-6 items-center'):
-            ui.icon('monitor_heart', size='1.4rem').classes('text-info')
+            ui_kit.icon('monitor_heart', size='1.4rem').classes('text-info')
             ui.label(t('workers.health_title')).classes('card-title')
             ui.label(t('workers.running_jobs').format(
                 n=health.get('running_jobs', 0))).classes('text-sm')
@@ -223,7 +225,7 @@ def content() -> None:
                 ],
             })
         with ui.element('div').classes('card w-full p-0'):
-            table = ui.table(columns=_columns(), rows=rows, row_key='id', pagination=0) \
+            table = ui_kit.table(columns=_columns(), rows=rows, row_key='id', pagination=0) \
                 .classes('w-full')
             table.add_slot('body-cell-state', '''
     <q-td :props="props"><span :class="'badge ' + props.row.state_badge">{{ props.row.state }}</span></q-td>
@@ -234,7 +236,7 @@ def content() -> None:
             table.on('delete', lambda e: _delete(e.args))
         if not rows:
             with ui.column().classes('card w-full items-center gap-2 p-8 mt-2'):
-                ui.icon('dns', size='2rem').classes('text-muted')
+                ui_kit.icon('dns', size='2rem').classes('text-muted')
                 ui.label(t('workers.empty')).classes('text-muted')
 
     panel()

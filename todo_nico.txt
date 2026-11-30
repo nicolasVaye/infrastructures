@@ -22,8 +22,8 @@ coté dcim, allez chercher de manière automatique les images facade et arriere 
 
 
 upgrader à nicegui 4 et les autres paquets nécessaires de ce projet (fastapi, etc...) en adéquation avec nicegui v4
-utiliser httpx2 à la place de httpx
-verifier les New features and enhancements de nicegui (https://github.com/zauberzeug/nicegui/releases) et indiquer quels impacts cela peut avoir et ensuite on adaptera le code du projet pour les utiliser si possible
+[X] utiliser httpx2 à la place de httpx
+[X] verifier les New features and enhancements de nicegui (https://github.com/zauberzeug/nicegui/releases) et indiquer quels impacts cela peut avoir et ensuite on adaptera le code du projet pour les utiliser si possible
 
 
 [X] les mesures de perfs dans les logs sont ils débrayables et consomment-ils de la ressource ?
@@ -51,5 +51,14 @@ Les lignes soft-supprimées restent en base (invisibles via l'API) : prévoir un
     et même si le stock est vide, il faut afficher la carte du stock et la carte des pieces detachees.
 
 
-jobs CI gitea et github KO ? 
-(modifier pur executer tous les jobs même si un KO alors pas blooquer les autres)
+[X] jobs CI gitea et github KO ? 
+[X] (modifier pur executer tous les jobs même si un KO alors pas blooquer les autres)
+
+
+alimentation électrique d'une salle => alimentations electrique baie => serveurs (pdu)
+
+croisement config carte reseau des serveurs avec config rancid ou netbox ?
+
+à quoi sert le container infrastructures-scheduler-1 ?
+idem pour infrastructures-local-worker-1 ? (api_key de référencement ?)
+comment gérer les api_key dans l'appli ?

@@ -10,6 +10,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.notifications import notify
 from components.password_form import PasswordChangeForm
 from core.database import get_session
@@ -61,7 +63,7 @@ async def change_password_page() -> None:
     with ui.column().classes('absolute-center items-center gap-2').style(
         'min-height: 70vh; width: 100%; padding: 1rem;'
     ):
-        with ui.card().classes('login-card').style('width: 100%; max-width: 450px;'):
+        with ui_kit.card().classes('login-card').style('width: 100%; max-width: 450px;'):
             with ui.column().classes('w-full gap-4'):
                 ui.label(t('changepw.title')).classes('text-xl font-bold text-center mb-2')
                 ui.label(t('changepw.desc')) \
@@ -74,7 +76,7 @@ async def change_password_page() -> None:
                     form = PasswordChangeForm(on_change=_sync_button, on_submit=submit)
 
                     save_btn = i18n.bind(
-                        ui.button(t('changepw.save'), on_click=submit, color='white')
+                        ui_kit.button(t('changepw.save'), on_click=submit, color='white')
                         .props('no-caps').classes('button button-primary w-full mt-4'),
                         'changepw.save',
                     )

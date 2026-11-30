@@ -2,6 +2,8 @@
 
 import random
 from nicegui import ui
+
+import ui_kit
 from components.notifications import notify
 from services.i18n import t
 
@@ -51,7 +53,7 @@ def content() -> None:
         with ui.column().classes('gap-1'):
             ui.label(t('shipping.title')).classes('page-title')
             ui.label(t('shipping.subtitle')).classes('text-sm text-muted')
-        ui.button(t('shipping.add'), color='white',
+        ui_kit.button(t('shipping.add'), color='white',
                   on_click=lambda: _add_row(grid_ref, notify)).props('flat no-caps').classes('button button-primary')
     ui.element('div').classes('divider mb-4')
 
@@ -68,16 +70,16 @@ def content() -> None:
             with ui.element('div').classes('card').style('min-width:150px;flex:1'):
                 with ui.row().classes('items-start justify-between mb-3'):
                     ui.label(label).classes('label-text')
-                    ui.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
+                    ui_kit.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
                 ui.label(value).classes(f'text-2xl font-bold {color}')
                 ui.label(sub).classes('text-xs text-muted mt-1')
 
     # Toolbar
     grid_ref = {}
     with ui.row().classes('w-full items-center gap-3 mb-3 flex-wrap'):
-        search = ui.input(placeholder=t('shipping.search')).classes('flex-1').props('outlined rounded dense clearable')
+        search = ui_kit.input(placeholder=t('shipping.search')).classes('flex-1').props('outlined rounded dense clearable')
         search.add_slot('prepend', '<q-icon name="search" />')
-        ui.button(t('common.export'), color='white',
+        ui_kit.button(t('common.export'), color='white',
                   on_click=lambda: notify(t('shipping.export_started'), type='info', title=t('common.export'))).props('flat no-caps').classes('button button-outline button-sm')
 
     # AG Grid

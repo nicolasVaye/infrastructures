@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 from fastapi import Request  # noqa: F401  (injected by NiceGUI into page handlers)
 from nicegui import app, ui
 
+import ui_kit
+
 from core.security import is_locked, record_attempt
 from services import api_client
 from services.api_client import AuthenticationError
@@ -203,7 +205,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
         ui.navigate.to('/login?' + urlencode(q))
 
     with ui.row().classes('absolute top-0 right-0 q-pa-md').style('z-index:10;'):
-        ui.select(LANGUAGES, value=current_language(), on_change=_switch_lang) \
+        ui_kit.select(LANGUAGES, value=current_language(), on_change=_switch_lang) \
             .props('dense outlined options-dense') \
             .classes('login-lang-select') \
             .style('min-width:140px;background:rgba(255,255,255,.9);'
@@ -221,24 +223,24 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
             sanitize=False,
         )
 
-        with ui.card().classes('login-card').style('width: 100%; max-width: 450px;'):
+        with ui_kit.card().classes('login-card').style('width: 100%; max-width: 450px;'):
             with ui.column().classes('w-full gap-4'):
                 ui.label(t('login.title')).classes('text-xl font-bold text-center mb-2')
 
                 with ui.column().classes('w-full gap-3'):
                     with ui.element('div').classes('w-full'):
                         ui.label(t('login.username')).classes('field-label')
-                        username = ui.input(placeholder='').classes('w-full').props('outlined dense')
+                        username = ui_kit.input(placeholder='').classes('w-full').props('outlined dense')
                         username.on('keydown.enter', try_login)
 
                     with ui.element('div').classes('w-full'):
                         ui.label(t('login.password')).classes('field-label')
-                        password = ui.input(
+                        password = ui_kit.input(
                             password=True, password_toggle_button=True
                         ).classes('w-full').props('outlined dense')
                         password.on('keydown.enter', try_login)
 
-                    ui.button(t('login.sign_in'), on_click=try_login, color='white') \
+                    ui_kit.button(t('login.sign_in'), on_click=try_login, color='white') \
                         .props('no-caps') \
                         .classes('button button-primary w-full mt-4')
 
@@ -268,7 +270,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
                             app.storage.user['oidc_state'] = data['state']
                             ui.navigate.to(data['authorize_url'], new_tab=False)
 
-                        ui.button(t('login.oidc_sign_in').format(name=_p['name']), icon='key',
+                        ui_kit.button(t('login.oidc_sign_in').format(name=_p['name']), icon='key',
                                   on_click=_oidc_login, color='white') \
                             .props('no-caps outline') \
                             .classes('button w-full mt-2')

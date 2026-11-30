@@ -6,6 +6,8 @@ from components import elevation as elevation_mod
 from components.notifications import notify, notify_ongoing
 from components.sidebar_hint import sidebar_hint
 from nicegui import ui, app
+
+import ui_kit
 from core.security import logout, current_user
 from services import i18n
 
@@ -83,11 +85,11 @@ def frame(title: str, version: str, get_logo_func=None):
                     ui.label(name).classes('account-name')
                     ui.element('div').classes('account-separator')
                     with ui.row().classes('account-menu-item').style('min-height: 48px;').on('click', lambda: ui.navigate.to('/account')):
-                        ui.icon('person').classes('account-icon')
+                        ui_kit.icon('person').classes('account-icon')
                         i18n.bind(ui.label(i18n.t('account.account')), 'account.account')
                     if u and u.is_admin:
                         with ui.row().classes('account-menu-item').style('min-height: 48px;').on('click', lambda: ui.navigate.to('/settings')):
-                            ui.icon('tune').classes('account-icon')
+                            ui_kit.icon('tune').classes('account-icon')
                             i18n.bind(ui.label(i18n.t('appsettings.title')), 'appsettings.title')
                         # Admin elevation (2FA) entry: clickable once 2FA
                         # is enabled (opens the code dialog); shows the
@@ -109,7 +111,7 @@ def frame(title: str, version: str, get_logo_func=None):
                         else:
                             elev_item.style('opacity:0.45; pointer-events:none;')
                         with elev_item:
-                            ui.icon('lock_open' if elev_on else 'lock') \
+                            ui_kit.icon('lock_open' if elev_on else 'lock') \
                                 .classes('account-icon')
                             # Label text managed by elevation_mod (countdown
                             # while elevated, unlock label otherwise),
@@ -118,7 +120,7 @@ def frame(title: str, version: str, get_logo_func=None):
                             elevation_mod.attach_menu_label(elev_label)
                     ui.element('div').classes('account-separator')
                     with ui.row().classes('account-menu-item logout').style('min-height: 48px;').on('click', logout):
-                        ui.icon('logout').classes('account-icon')
+                        ui_kit.icon('logout').classes('account-icon')
                         i18n.bind(ui.label(i18n.t('account.logout')), 'account.logout')
 
         account_widget()
@@ -161,6 +163,7 @@ def frame(title: str, version: str, get_logo_func=None):
         'border-right: 1px solid var(--border);'
         'transition: width 0.3s ease-in-out;'
     ).props('breakpoint=1024') as left_drawer:
+        left_drawer.props('data-testid=nav-drawer')  # stable selector for JS/e2e (no .q-* needed)
 
         sidebar_labels = []
         nav_links = []
@@ -176,7 +179,7 @@ def frame(title: str, version: str, get_logo_func=None):
             """
             with ui.link('', target).classes('w-full no-underline text-black').style('border-radius: 2rem;') as link:
                 with ui.row().classes('items-center mb-2 mt-2 cursor-pointer w-full no-wrap'):
-                    icon = ui.icon(icon_name).classes('ml-5 text-2xl flex-shrink-0')
+                    icon = ui_kit.icon(icon_name).classes('ml-5 text-2xl flex-shrink-0')
                     label = i18n.bind(ui.label(label_key.split('.')[-1].title()).classes('text-lg sidebar-label ml-3 flex-shrink-0'), label_key)
                     sidebar_labels.append(label)
                 # Inside the link scope: the tooltip attaches to the link.
@@ -187,25 +190,30 @@ def frame(title: str, version: str, get_logo_func=None):
                            children: list) -> None:
             """Expandable nav entry: treeview branches below the parent link.
 
-            Clicking the parent navigates AND toggles the branch container
-            (the whole entry is the toggle target — no separate expander
-            handle to click precisely). Children register their own
-            highlight entry; the parent matches its path exactly so a child
-            page highlights the child, not the parent.
+            The label/icon part is a PLAIN LINK to the parent page: clicking
+            it navigates and NEVER touches the branch state (going to /dcim
+            from a child page keeps the submenu open). The chevron on the
+            right is the ONLY expand/collapse handle — it lives OUTSIDE the
+            anchor so its click neither navigates nor bubbles into the link.
+            Children register their own highlight entry; the parent matches
+            its path exactly so a child page highlights the child, not the
+            parent.
             """
-            with ui.link('', target).classes('w-full no-underline text-black').style('border-radius: 2rem;') as link:
-                with ui.row().classes('items-center mb-2 mt-2 cursor-pointer w-full no-wrap'):
-                    icon = ui.icon(icon_name).classes('ml-5 text-2xl flex-shrink-0')
-                    label = i18n.bind(ui.label(label_key.split('.')[-1].title()).classes('text-lg sidebar-label ml-3 flex-shrink-0'), label_key)
-                    sidebar_labels.append(label)
-                    # Chevron state is carried by the ICON NAME, not by a CSS
-                    # rotation: the swapped glyph is identical on every
-                    # browser (a rotated chevron rendered inconsistently in
-                    # Firefox) and always matches the branch visibility.
-                    chevron = ui.icon('chevron_right') \
-                        .classes('sidebar-nav-branch-chevron ml-auto text-lg text-muted flex-shrink-0') \
-                        .style('margin-right: 1.25rem;')
-                sidebar_hint(label_key)
+            with ui.row().classes('items-center mb-2 mt-2 w-full no-wrap'):
+                with ui.link('', target).classes('no-underline text-black flex-grow min-w-0').style('border-radius: 2rem;') as link:
+                    with ui.row().classes('items-center cursor-pointer w-full no-wrap'):
+                        icon = ui_kit.icon(icon_name).classes('ml-5 text-2xl flex-shrink-0')
+                        label = i18n.bind(ui.label(label_key.split('.')[-1].title()).classes('text-lg sidebar-label ml-3 flex-shrink-0'), label_key)
+                        sidebar_labels.append(label)
+                    # Inside the link scope: the tooltip attaches to the link.
+                    sidebar_hint(label_key)
+                # Chevron state is carried by the ICON NAME, not by a CSS
+                # rotation: the swapped glyph is identical on every
+                # browser (a rotated chevron rendered inconsistently in
+                # Firefox) and always matches the branch visibility.
+                chevron = ui_kit.icon('chevron_right') \
+                    .classes('sidebar-nav-branch-chevron text-lg text-muted flex-shrink-0 cursor-pointer') \
+                    .style('margin-right: 1.25rem; padding: 4px; border-radius: 50%;')
             nav_links.append({'link': link, 'icon': icon, 'patterns': [target], 'exact': True})
 
             def _open() -> None:
@@ -220,7 +228,8 @@ def frame(title: str, version: str, get_logo_func=None):
                     branch_box.classes(add='closed')
                     chevron.name = 'chevron_right'
 
-            link.on('click', lambda _: _toggle())
+            # Toggle ONLY from the chevron — the label navigates (ui.link).
+            chevron.on('click', lambda _: _toggle())
 
             with ui.element('div').classes('sidebar-nav-children closed') as branch_box:
                 for child_key, child_target in children:
@@ -229,7 +238,7 @@ def frame(title: str, version: str, get_logo_func=None):
                             # Treeview leaf: a small muted bullet, not a heavy
                             # arrow glyph (the arrow_right triangle read as a
                             # play button next to every branch).
-                            cicon = ui.icon('fiber_manual_record', size='0.5rem') \
+                            cicon = ui_kit.icon('fiber_manual_record', size='0.5rem') \
                                 .classes('text-muted flex-shrink-0') \
                                 .style('width: 22px; display: inline-flex; justify-content: center;')
                             clabel = i18n.bind(ui.label(child_key.split('.')[-1].title()).classes('sidebar-label ml-1 flex-shrink-0'), child_key)
@@ -298,7 +307,7 @@ def frame(title: str, version: str, get_logo_func=None):
                 if app.storage.user.get('role') == _RoleBottom.ADMIN.value:
                     with ui.link('', '/settings').classes('w-full no-underline text-black').style('border-radius: 2rem;') as settings_link:
                         with ui.row().classes('items-center mb-2 mt-2 cursor-pointer w-full no-wrap'):
-                            settings_icon = ui.icon('tune').classes('ml-5 text-2xl flex-shrink-0')
+                            settings_icon = ui_kit.icon('tune').classes('ml-5 text-2xl flex-shrink-0')
                             settings_label = i18n.bind(ui.label('App Settings').classes('text-lg sidebar-label ml-3 flex-shrink-0'), 'appsettings.title')
                             sidebar_labels.append(settings_label)
                         sidebar_hint('appsettings.title')
@@ -380,7 +389,7 @@ def frame(title: str, version: str, get_logo_func=None):
         # its 'left' re-synced from JS on every such phase; each missed phase
         # left the handle detached from the nav-bar edge.
         with ui.element('div').classes('sidebar-collapse-handle') as handle:
-            handle_icon = ui.icon('chevron_left').classes('sidebar-collapse-handle-icon')
+            handle_icon = ui_kit.icon('chevron_left').classes('sidebar-collapse-handle-icon')
 
     # sync drawer width and labels to the persisted width
     _sidebar_width = max(56, min(400, int(app.storage.user.get('sidebar-width', 240) or 240)))
@@ -398,13 +407,13 @@ def frame(title: str, version: str, get_logo_func=None):
 
     # Mobile burger sheet with the remaining sections, hidden on desktop
     sheet_sections = _sheet_sections()
-    with ui.dialog().props('position=bottom') as menu_sheet, ui.card().classes('mobile-sheet'):
+    with ui_kit.dialog().props('position=bottom') as menu_sheet, ui_kit.card().classes('mobile-sheet'):
         ui.element('div').classes('mobile-sheet-handle')
         i18n.bind(ui.label(i18n.t('menu.all_sections')).classes('mobile-sheet-title'), 'menu.all_sections')
         with ui.element('div').classes('mobile-sheet-grid'):
             for label_key, icon_name, target in sheet_sections:
                 with ui.element('div').classes('mobile-sheet-item').on('click', lambda _, t=target: [menu_sheet.close(), ui.navigate.to(t)]):
-                    ui.icon(icon_name).classes('mobile-sheet-icon')
+                    ui_kit.icon(icon_name).classes('mobile-sheet-icon')
                     i18n.bind(ui.label(i18n.t(label_key)).classes('mobile-sheet-label'), label_key)
 
         # Account actions, moved here from the top bar on mobile
@@ -412,7 +421,7 @@ def frame(title: str, version: str, get_logo_func=None):
                   'account.account')
         with ui.element('div').classes('mobile-sheet-grid'):
             with ui.element('div').classes('mobile-sheet-item').on('click', lambda: [menu_sheet.close(), ui.navigate.to('/account')]):
-                ui.icon('person').classes('mobile-sheet-icon')
+                ui_kit.icon('person').classes('mobile-sheet-icon')
                 # Same destination as the desktop account dropdown (/account),
                 # so it carries the same "Account" label, not "Settings".
                 i18n.bind(ui.label(i18n.t('account.account')).classes('mobile-sheet-label'), 'account.account')
@@ -420,26 +429,26 @@ def frame(title: str, version: str, get_logo_func=None):
             if app.storage.user.get('role') == UserRole.ADMIN.value:
                 # Single admin hub on mobile too: everything lives in /settings.
                 with ui.element('div').classes('mobile-sheet-item').on('click', lambda: [menu_sheet.close(), ui.navigate.to('/settings')]):
-                    ui.icon('tune').classes('mobile-sheet-icon')
+                    ui_kit.icon('tune').classes('mobile-sheet-icon')
                     i18n.bind(ui.label(i18n.t('appsettings.title')).classes('mobile-sheet-label'), 'appsettings.title')
             async def _mobile_logout() -> None:
                 menu_sheet.close()
                 await logout()
 
             with ui.element('div').classes('mobile-sheet-item').on('click', _mobile_logout):
-                ui.icon('logout').classes('mobile-sheet-icon')
+                ui_kit.icon('logout').classes('mobile-sheet-icon')
                 i18n.bind(ui.label(i18n.t('account.logout')).classes('mobile-sheet-label'), 'account.logout')
 
     # Floating bottom navigation, shown only below the desktop breakpoint via CSS
     mobile_nav = []
     with ui.element('div').classes('mobile-nav-floating'):
         with ui.link('', '/').classes('mobile-nav-item') as m_home:
-            ui.icon('dashboard').classes('mobile-nav-icon')
+            ui_kit.icon('dashboard').classes('mobile-nav-icon')
             i18n.bind(ui.label(i18n.t('nav.home')).classes('mobile-nav-label'), 'nav.home')
         mobile_nav.append({'el': m_home, 'nav': True, 'patterns': ['/'], 'exact': True})
 
         with ui.link('', '/examples').classes('mobile-nav-item') as m_examples:
-            ui.icon('category').classes('mobile-nav-icon')
+            ui_kit.icon('category').classes('mobile-nav-icon')
             i18n.bind(ui.label(i18n.t('nav.examples')).classes('mobile-nav-label'), 'nav.examples')
         mobile_nav.append({'el': m_examples, 'nav': True,
                            'patterns': ['/examples', '/shipping', '/customer', '/production',
@@ -447,7 +456,7 @@ def frame(title: str, version: str, get_logo_func=None):
                                         '/icons', '/design-system'], 'exact': False})
 
         with ui.element('div').classes('mobile-nav-item').on('click', lambda: menu_sheet.open()) as m_menu:
-            ui.icon('menu').classes('mobile-nav-icon')
+            ui_kit.icon('menu').classes('mobile-nav-icon')
             i18n.bind(ui.label(i18n.t('menu.menu')).classes('mobile-nav-label'), 'menu.menu')
         mobile_nav.append({'el': m_menu, 'nav': False,
                            'patterns': [t for _, _, t in sheet_sections], 'exact': False})

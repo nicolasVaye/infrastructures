@@ -14,6 +14,8 @@ import httpx2
 from fastapi import Request
 from nicegui import app, ui
 
+import ui_kit
+
 import os
 
 logger = logging.getLogger(__name__)
@@ -32,12 +34,12 @@ async def oidc_callback(request: Request, code: str = '', state: str = '',
         if error:
             ui.label('The identity provider refused the login.').classes('text-negative')
             ui.label(error[:300]).classes('text-xs text-muted')
-            ui.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
+            ui_kit.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
             return
 
         if not code or not state:
             ui.label('Missing authorization code — please retry from the login page.').classes('text-negative')
-            ui.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
+            ui_kit.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
             return
 
         ui.label('Finishing sign-in with your identity provider…').classes('text-muted')
@@ -64,7 +66,7 @@ async def oidc_callback(request: Request, code: str = '', state: str = '',
             logger.warning('OIDC callback failed: %s', exc)
             ui.label('Sign-in failed.').classes('text-negative')
             ui.label(str(exc)[:300]).classes('text-xs text-muted')
-            ui.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
+            ui_kit.button('Back to login', on_click=lambda: ui.navigate.to('/login')).props('no-caps')
             return
 
         import time

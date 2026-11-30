@@ -109,7 +109,8 @@ def _sweep(page, errors, label):
             continue
         if page.evaluate("() => !!document.querySelector('.q-dialog')"):
             page.keyboard.press('Escape')
-            time.sleep(0.4)
+            # QDialog close transition takes ~0.5s: 0.4s was a flake source
+            time.sleep(0.9)
             still = page.evaluate(
                 "() => [...document.querySelectorAll('.q-dialog')]"
                 ".some(d => d.innerText.length)")

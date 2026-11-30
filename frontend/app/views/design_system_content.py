@@ -2,6 +2,8 @@
 
 import asyncio
 from nicegui import ui, app
+
+import ui_kit
 from components.notifications import notify, notify_ongoing
 from services.i18n import t
 
@@ -32,18 +34,18 @@ def content() -> None:
         ui.label('VARIANTS').classes('label-text mb-3')
         with ui.row().classes('gap-2 flex-wrap mb-3'):
             for variant in ['button-primary', 'button-secondary', 'button-outline', 'button-ghost', 'button-danger', 'button-success']:
-                ui.button(variant.replace('button-', '').capitalize(), color='white').props('flat no-caps').classes(f'button {variant}')
+                ui_kit.button(variant.replace('button-', '').capitalize(), color='white').props('flat no-caps').classes(f'button {variant}')
         ui.element('div').classes('divider')
         ui.label('SIZES').classes('label-text mb-3')
         with ui.row().classes('gap-2 items-center flex-wrap mb-3'):
-            ui.button('Small', color='white').props('flat no-caps').classes('button button-primary button-sm')
-            ui.button('Default', color='white').props('flat no-caps').classes('button button-primary')
-            ui.button('Large', color='white').props('flat no-caps').classes('button button-primary button-lg')
+            ui_kit.button('Small', color='white').props('flat no-caps').classes('button button-primary button-sm')
+            ui_kit.button('Default', color='white').props('flat no-caps').classes('button button-primary')
+            ui_kit.button('Large', color='white').props('flat no-caps').classes('button button-primary button-lg')
         ui.element('div').classes('divider')
         ui.label('DISABLED').classes('label-text mb-3')
         with ui.row().classes('gap-2 flex-wrap'):
-            ui.button('Disabled Primary', color='white').props('flat no-caps').classes('button button-primary disabled')
-            ui.button('Disabled Outline', color='white').props('flat no-caps').classes('button button-outline disabled')
+            ui_kit.button('Disabled Primary', color='white').props('flat no-caps').classes('button button-primary disabled')
+            ui_kit.button('Disabled Outline', color='white').props('flat no-caps').classes('button button-outline disabled')
 
     # 3. Cards & panels
     ui.label(t('ds.cards')).classes('section-title mt-4 mb-2')
@@ -53,8 +55,8 @@ def content() -> None:
             ui.label('Supporting description goes here, in muted text.').classes('card-description')
             ui.label('Body content area — anything can live here.').classes('text-sm')
             with ui.element('div').classes('card-footer'):
-                ui.button('Action', color='white').props('flat no-caps').classes('button button-primary button-sm')
-                ui.button('Cancel', color='white').props('flat no-caps').classes('button button-outline button-sm')
+                ui_kit.button('Action', color='white').props('flat no-caps').classes('button button-primary button-sm')
+                ui_kit.button('Cancel', color='white').props('flat no-caps').classes('button button-outline button-sm')
         with ui.element('div').classes('panel').style('min-width:260px'):
             ui.label('Panel').classes('section-title mb-1')
             ui.label('Lighter faint-bg panel for secondary info.').classes('text-sm text-muted')
@@ -89,21 +91,21 @@ def content() -> None:
     with ui.element('div').classes('card mb-4'):
         ui.label('TYPES').classes('label-text mb-3')
         with ui.row().classes('gap-2 flex-wrap mb-3'):
-            ui.button('Default',  color='white', on_click=lambda: notify('Default notification message.')).props('flat no-caps').classes('button button-secondary')
-            ui.button('Positive', color='white', on_click=lambda: notify('Operation completed successfully.', type='positive')).props('flat no-caps').classes('button button-success')
-            ui.button('Negative', color='white', on_click=lambda: notify('An error occurred, action required.', type='negative')).props('flat no-caps').classes('button button-danger')
-            ui.button('Warning',  color='white', on_click=lambda: notify('Please review before continuing.', type='warning')).props('flat no-caps').classes('button button-outline')
-            ui.button('Info',     color='white', on_click=lambda: notify('Here is something you should know.', type='info')).props('flat no-caps').classes('button button-outline')
+            ui_kit.button('Default',  color='white', on_click=lambda: notify('Default notification message.')).props('flat no-caps').classes('button button-secondary')
+            ui_kit.button('Positive', color='white', on_click=lambda: notify('Operation completed successfully.', type='positive')).props('flat no-caps').classes('button button-success')
+            ui_kit.button('Negative', color='white', on_click=lambda: notify('An error occurred, action required.', type='negative')).props('flat no-caps').classes('button button-danger')
+            ui_kit.button('Warning',  color='white', on_click=lambda: notify('Please review before continuing.', type='warning')).props('flat no-caps').classes('button button-outline')
+            ui_kit.button('Info',     color='white', on_click=lambda: notify('Here is something you should know.', type='info')).props('flat no-caps').classes('button button-outline')
             async def show_ongoing():
                 n = notify_ongoing('Loading, please wait…', title='Ongoing')
                 await asyncio.sleep(3)
                 n.dismiss()
-            ui.button('Ongoing', color='white', on_click=show_ongoing).props('flat no-caps').classes('button button-outline')
+            ui_kit.button('Ongoing', color='white', on_click=show_ongoing).props('flat no-caps').classes('button button-outline')
         ui.element('div').classes('divider')
         ui.label('POSITIONS').classes('label-text mb-3')
         with ui.row().classes('gap-2 flex-wrap mb-3'):
             for pos in ['top-left', 'top', 'top-right', 'bottom-left', 'bottom', 'bottom-right']:
-                ui.button(pos, color='white', on_click=lambda p=pos: notify(f'Position: {p}', type='info', position=p)).props('flat no-caps').classes('button button-outline button-sm')
+                ui_kit.button(pos, color='white', on_click=lambda p=pos: notify(f'Position: {p}', type='info', position=p)).props('flat no-caps').classes('button button-outline button-sm')
         ui.element('div').classes('divider')
 
     # 8. Inputs
@@ -113,17 +115,17 @@ def content() -> None:
         with ui.column().classes('gap-3 w-full'):
             with ui.element('div').classes('w-full'):
                 ui.label('Label').classes('field-label')
-                ui.input(placeholder='Default input…').classes('w-full').props('outlined')
+                ui_kit.input(placeholder='Default input…').classes('w-full').props('outlined')
                 ui.label('Helper hint text').classes('field-hint')
             with ui.element('div').classes('w-full'):
                 ui.label('Password').classes('field-label')
-                ui.input(placeholder='Enter password…', password=True, password_toggle_button=True).classes('w-full').props('outlined')
+                ui_kit.input(placeholder='Enter password…', password=True, password_toggle_button=True).classes('w-full').props('outlined')
             with ui.element('div').classes('w-full'):
                 ui.label('Disabled').classes('field-label')
-                ui.input(value='Cannot edit this', placeholder='Disabled…').classes('w-full').props('outlined disable')
+                ui_kit.input(value='Cannot edit this', placeholder='Disabled…').classes('w-full').props('outlined disable')
             with ui.element('div').classes('w-full'):
                 ui.label('Error state').classes('field-label')
-                ui.input(value='bad@value', placeholder='Error…').classes('w-full input-error').props('outlined')
+                ui_kit.input(value='bad@value', placeholder='Error…').classes('w-full input-error').props('outlined')
                 ui.label('This field is required.').classes('field-error')
 
     # 9. Input groups
@@ -131,15 +133,15 @@ def content() -> None:
     with ui.element('div').classes('card mb-4'):
         with ui.column().classes('gap-3 w-full'):
             ui.label('ICON PREFIX').classes('label-text mb-1')
-            search = ui.input(placeholder='Search…').classes('w-full').props('outlined rounded clearable')
+            search = ui_kit.input(placeholder='Search…').classes('w-full').props('outlined rounded clearable')
             search.add_slot('prepend', '<q-icon name="search" />')
 
             ui.label('ICON SUFFIX').classes('label-text mb-1')
-            email = ui.input(placeholder='Email address…').classes('w-full').props('outlined')
+            email = ui_kit.input(placeholder='Email address…').classes('w-full').props('outlined')
             email.add_slot('append', '<q-icon name="email" />')
 
             ui.label('TEXT PREFIX + SUFFIX').classes('label-text mb-1')
-            with ui.input(placeholder='0.00').classes('w-full').props('outlined') as amount:
+            with ui_kit.input(placeholder='0.00').classes('w-full').props('outlined') as amount:
                 amount.add_slot('prepend', '<span style="padding:0 8px;color:var(--muted-fg);font-size:0.9rem">€</span>')
                 amount.add_slot('append',  '<span style="padding:0 8px;color:var(--muted-fg);font-size:0.9rem">EUR</span>')
 
@@ -148,9 +150,9 @@ def content() -> None:
     with ui.element('div').classes('card mb-4'):
         with ui.column().classes('gap-3 w-full'):
             ui.label('SINGLE SELECT').classes('label-text mb-1')
-            ui.select(['Option A', 'Option B', 'Option C'], value='Option A').classes('w-full').props('outlined')
+            ui_kit.select(['Option A', 'Option B', 'Option C'], value='Option A').classes('w-full').props('outlined')
             ui.label('MULTI SELECT').classes('label-text mb-1')
-            ui.select(['Red', 'Green', 'Blue', 'Yellow'], multiple=True, value=['Red', 'Blue']).classes('w-full').props('outlined use-chips')
+            ui_kit.select(['Red', 'Green', 'Blue', 'Yellow'], multiple=True, value=['Red', 'Blue']).classes('w-full').props('outlined use-chips')
 
     # 11. Progress
     ui.label(t('ds.progress')).classes('section-title mt-4 mb-2')
@@ -184,44 +186,44 @@ def content() -> None:
     ui.label(t('ds.dialog')).classes('section-title mt-4 mb-2')
     with ui.element('div').classes('card mb-4'):
         with ui.row().classes('gap-2 flex-wrap'):
-            with ui.dialog() as info_dialog, ui.card().classes('dialog-card'):
+            with ui_kit.dialog() as info_dialog, ui_kit.card().classes('dialog-card'):
                 ui.label('Confirm action').classes('dialog-title')
                 ui.label('Are you sure you want to proceed? This cannot be undone.').classes('dialog-body')
                 with ui.element('div').classes('dialog-footer'):
-                    ui.button('Cancel', on_click=info_dialog.close, color='white').props('flat no-caps').classes('button button-outline button-sm')
-                    ui.button('Confirm', on_click=info_dialog.close, color='white').props('flat no-caps').classes('button button-primary button-sm')
-            ui.button('Open Dialog', on_click=info_dialog.open, color='white').props('flat no-caps').classes('button button-secondary')
+                    ui_kit.button('Cancel', on_click=info_dialog.close, color='white').props('flat no-caps').classes('button button-outline button-sm')
+                    ui_kit.button('Confirm', on_click=info_dialog.close, color='white').props('flat no-caps').classes('button button-primary button-sm')
+            ui_kit.button('Open Dialog', on_click=info_dialog.open, color='white').props('flat no-caps').classes('button button-secondary')
 
-            with ui.dialog() as danger_dialog, ui.card().classes('dialog-card'):
+            with ui_kit.dialog() as danger_dialog, ui_kit.card().classes('dialog-card'):
                 ui.label('Delete item').classes('dialog-title text-danger')
                 ui.label('This will permanently delete the record. Continue?').classes('dialog-body')
                 with ui.element('div').classes('dialog-footer'):
-                    ui.button('Cancel', on_click=danger_dialog.close, color='white').props('flat no-caps').classes('button button-outline button-sm')
-                    ui.button('Delete', on_click=danger_dialog.close, color='white').props('flat no-caps').classes('button button-danger button-sm')
-            ui.button('Danger Dialog', on_click=danger_dialog.open, color='white').props('flat no-caps').classes('button button-danger')
+                    ui_kit.button('Cancel', on_click=danger_dialog.close, color='white').props('flat no-caps').classes('button button-outline button-sm')
+                    ui_kit.button('Delete', on_click=danger_dialog.close, color='white').props('flat no-caps').classes('button button-danger button-sm')
+            ui_kit.button('Danger Dialog', on_click=danger_dialog.open, color='white').props('flat no-caps').classes('button button-danger')
 
     # 13. Tooltip / popover
     ui.label(t('ds.tooltip')).classes('section-title mt-4 mb-2')
     with ui.element('div').classes('card mb-4'):
         ui.label('TOOLTIPS').classes('label-text mb-3')
         with ui.row().classes('gap-3 flex-wrap mb-4'):
-            with ui.button('Hover me', color='white').props('flat no-caps').classes('button button-secondary'):
-                ui.tooltip('Simple tooltip text').classes('tooltip')
-            with ui.button('Top', color='white').props('flat no-caps').classes('button button-outline'):
-                ui.tooltip('Appears on top').props('anchor="top middle" self="bottom middle"').classes('tooltip')
-            with ui.button('Danger tip', color='white').props('flat no-caps').classes('button button-danger'):
-                ui.tooltip('⚠ Destructive action!').classes('tooltip tooltip-danger')
+            with ui_kit.button('Hover me', color='white').props('flat no-caps').classes('button button-secondary'):
+                ui_kit.tooltip('Simple tooltip text').classes('tooltip')
+            with ui_kit.button('Top', color='white').props('flat no-caps').classes('button button-outline'):
+                ui_kit.tooltip('Appears on top').props('anchor="top middle" self="bottom middle"').classes('tooltip')
+            with ui_kit.button('Danger tip', color='white').props('flat no-caps').classes('button button-danger'):
+                ui_kit.tooltip('⚠ Destructive action!').classes('tooltip tooltip-danger')
         ui.element('div').classes('divider')
         ui.label('POPOVER (Menu)').classes('label-text mb-3')
-        with ui.button('Open Popover', icon='more_vert', color='white').props('flat no-caps').classes('button button-outline'):
-            with ui.menu().classes('popover').props('anchor="bottom left" self="top left" no-refocus no-focus'):
+        with ui_kit.button('Open Popover', icon='more_vert', color='white').props('flat no-caps').classes('button button-outline'):
+            with ui_kit.menu().classes('popover').props('anchor="bottom left" self="top left" no-refocus no-focus'):
                 with ui.menu_item('Edit', on_click=lambda: notify('Edit clicked', type='info')):
-                    ui.icon('edit').classes('account-icon')
+                    ui_kit.icon('edit').classes('account-icon')
                 with ui.menu_item('Duplicate', on_click=lambda: notify('Item duplicated', type='positive')):
-                    ui.icon('content_copy').classes('account-icon')
+                    ui_kit.icon('content_copy').classes('account-icon')
                 ui.separator()
                 with ui.menu_item('Delete', on_click=lambda: notify('Item deleted', type='negative')):
-                    ui.icon('delete').classes('account-icon text-danger')
+                    ui_kit.icon('delete').classes('account-icon text-danger')
 
     # 14. Toggles, checkboxes, radio
     ui.label(t('ds.toggles')).classes('section-title mt-4 mb-2')
@@ -229,14 +231,14 @@ def content() -> None:
         with ui.row().classes('gap-8 flex-wrap'):
             with ui.column().classes('gap-2'):
                 ui.label('CHECKBOX').classes('label-text mb-1')
-                ui.checkbox('Unchecked')
-                ui.checkbox('Checked', value=True)
-                ui.checkbox('Disabled').props('disable')
+                ui_kit.checkbox('Unchecked')
+                ui_kit.checkbox('Checked', value=True)
+                ui_kit.checkbox('Disabled').props('disable')
             with ui.column().classes('gap-2'):
                 ui.label('TOGGLE').classes('label-text mb-1')
                 ui.toggle(['Off', 'On'], value='Off')
-                ui.switch('Switch off')
-                ui.switch('Switch on', value=True)
+                ui_kit.switch('Switch off')
+                ui_kit.switch('Switch on', value=True)
             with ui.column().classes('gap-2'):
                 ui.label('RADIO').classes('label-text mb-1')
                 ui.radio(['Option A', 'Option B', 'Option C'], value='Option A')
@@ -244,10 +246,10 @@ def content() -> None:
     # 15. Tabs
     ui.label(t('ds.tabs')).classes('section-title mt-4 mb-2')
     with ui.element('div').classes('card mb-4'):
-        with ui.tabs().classes('tabs-bar') as tabs:
-            tab_overview  = ui.tab('Overview',  icon='dashboard')
-            tab_analytics = ui.tab('Analytics', icon='bar_chart')
-            tab_settings  = ui.tab('Settings',  icon='settings')
+        with ui_kit.tabs().classes('tabs-bar') as tabs:
+            tab_overview  = ui_kit.tab('Overview',  icon='dashboard')
+            tab_analytics = ui_kit.tab('Analytics', icon='bar_chart')
+            tab_settings  = ui_kit.tab('Settings',  icon='settings')
         with ui.tab_panels(tabs, value=tab_overview).classes('w-full mt-3'):
             with ui.tab_panel(tab_overview):
                 ui.label('Overview panel content — dashboard widgets would live here.').classes('text-sm text-muted')
@@ -363,17 +365,17 @@ def content() -> None:
             with ui.step('Details', icon='person'):
                 ui.label('Fill in your personal details.').classes('text-sm text-muted mb-3')
                 with ui.row().classes('gap-2 mt-2'):
-                    ui.button('Continue', color='white', on_click=stepper.next).props('flat no-caps').classes('button button-primary button-sm')
+                    ui_kit.button('Continue', color='white', on_click=stepper.next).props('flat no-caps').classes('button button-primary button-sm')
             with ui.step('Address', icon='home'):
                 ui.label('Enter your shipping address.').classes('text-sm text-muted mb-3')
                 with ui.row().classes('gap-2 mt-2'):
-                    ui.button('Back', color='white', on_click=stepper.previous).props('flat no-caps').classes('button button-outline button-sm')
-                    ui.button('Continue', color='white', on_click=stepper.next).props('flat no-caps').classes('button button-primary button-sm')
+                    ui_kit.button('Back', color='white', on_click=stepper.previous).props('flat no-caps').classes('button button-outline button-sm')
+                    ui_kit.button('Continue', color='white', on_click=stepper.next).props('flat no-caps').classes('button button-primary button-sm')
             with ui.step('Review', icon='check_circle'):
                 ui.label('Review and confirm your order.').classes('text-sm text-muted mb-3')
                 with ui.row().classes('gap-2 mt-2'):
-                    ui.button('Back', color='white', on_click=stepper.previous).props('flat no-caps').classes('button button-outline button-sm')
-                    ui.button('Submit', color='white', on_click=lambda: notify('Order submitted!', type='positive', title='Success')).props('flat no-caps').classes('button button-primary button-sm')
+                    ui_kit.button('Back', color='white', on_click=stepper.previous).props('flat no-caps').classes('button button-outline button-sm')
+                    ui_kit.button('Submit', color='white', on_click=lambda: notify('Order submitted!', type='positive', title='Success')).props('flat no-caps').classes('button button-primary button-sm')
 
     # 24. Avatar & chips
     ui.label('24 · Avatar & Chips').classes('section-title mt-4 mb-2')
@@ -395,13 +397,13 @@ def content() -> None:
         ui.label('CHIPS WITH ICON').classes('label-text mb-3')
         with ui.row().classes('gap-2 flex-wrap'):
             with ui.element('span').classes('chip chip-primary'):
-                ui.icon('check_circle').style('font-size:14px;margin-right:4px')
+                ui_kit.icon('check_circle').style('font-size:14px;margin-right:4px')
                 ui.label('Active')
             with ui.element('span').classes('chip chip-danger'):
-                ui.icon('cancel').style('font-size:14px;margin-right:4px')
+                ui_kit.icon('cancel').style('font-size:14px;margin-right:4px')
                 ui.label('Rejected')
             with ui.element('span').classes('chip chip-success'):
-                ui.icon('local_shipping').style('font-size:14px;margin-right:4px')
+                ui_kit.icon('local_shipping').style('font-size:14px;margin-right:4px')
                 ui.label('Shipped')
 
     # 26. Skeleton
@@ -439,7 +441,7 @@ def content() -> None:
         ui.code('''from nicegui import ui
 
 def content() -> None:
-    ui.button("Hello", color="white").props("flat no-caps").classes("button button-primary")
+    ui_kit.button("Hello", color="white").props("flat no-caps").classes("button button-primary")
     ui.notify("Done!", type="positive")
 ''').classes('w-full code-block')
 
@@ -465,10 +467,10 @@ def content() -> None:
         with ui.row().classes('items-center gap-1 breadcrumb mb-4'):
             for i, (label, icon) in enumerate([('Home', 'home'), ('Orders', 'receipt_long'), ('ORD-001', 'article')]):
                 with ui.row().classes('items-center gap-1'):
-                    ui.icon(icon).classes('breadcrumb-icon')
+                    ui_kit.icon(icon).classes('breadcrumb-icon')
                     ui.label(label).classes('breadcrumb-el' + (' breadcrumb-active' if i == 2 else ''))
                 if i < 2:
-                    ui.icon('chevron_right').classes('breadcrumb-sep')
+                    ui_kit.icon('chevron_right').classes('breadcrumb-sep')
         ui.element('div').classes('divider')
         ui.label('PAGINATION').classes('label-text mb-3')
         ui.pagination(value=3, min=1, max=10).props('direction-links boundary-links color=primary').classes('pagination')

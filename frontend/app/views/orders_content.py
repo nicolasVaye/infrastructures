@@ -1,6 +1,8 @@
 ﻿"""Orders page: KPI summary, daily volume/revenue chart and recent orders table."""
 
 from nicegui import ui
+
+import ui_kit
 from components.notifications import notify
 from services.i18n import t
 
@@ -60,7 +62,7 @@ def content(searchFilter=None) -> None:
         with ui.column().classes('gap-1'):
             ui.label(t('orders.title')).classes('page-title')
             ui.label(t('orders.subtitle')).classes('text-sm text-muted')
-        ui.button(t('orders.add'), color='white', on_click=_new_order_dialog).props('flat no-caps').classes('button button-primary')
+        ui_kit.button(t('orders.add'), color='white', on_click=_new_order_dialog).props('flat no-caps').classes('button button-primary')
     ui.element('div').classes('divider mb-4')
 
     # KPI row
@@ -77,7 +79,7 @@ def content(searchFilter=None) -> None:
             with ui.element('div').classes('card').style('min-width:150px;flex:1'):
                 with ui.row().classes('items-start justify-between mb-3'):
                     ui.label(label).classes('label-text')
-                    ui.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
+                    ui_kit.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
                 ui.label(value).classes(f'text-2xl font-bold {color}')
                 ui.label(sub).classes('text-xs text-muted mt-1')
 
@@ -138,7 +140,7 @@ def content(searchFilter=None) -> None:
             with ui.column().classes('gap-0'):
                 ui.label(t('orders.recent')).classes('card-title')
                 ui.label(t('orders.shown').format(n=len(_RECENT))).classes('text-xs text-muted mt-1')
-            ui.button(t('common.view_all'), color='white',
+            ui_kit.button(t('common.view_all'), color='white',
                       on_click=lambda: notify(t('orders.loading_all'), type='info')).props('flat no-caps').classes('button button-ghost button-sm')
         with ui.element('table').classes('data-table w-full'):
             with ui.element('thead'):
@@ -163,18 +165,18 @@ def content(searchFilter=None) -> None:
 
 
 def _new_order_dialog() -> None:
-    with ui.dialog(value=True) as dlg, ui.card().style('min-width:380px;padding:28px 32px'):
+    with ui_kit.dialog(value=True) as dlg, ui_kit.card().style('min-width:380px;padding:28px 32px'):
         with ui.row().classes('items-center justify-between w-full mb-4'):
             ui.label(t('orders.new_order')).classes('card-title')
-            ui.button(icon='close', color='white', on_click=dlg.close).props('flat round dense').classes('button button-ghost')
+            ui_kit.button(icon='close', color='white', on_click=dlg.close).props('flat round dense').classes('button button-ghost')
         with ui.column().classes('gap-4 w-full'):
             with ui.element('div').classes('w-full'):
                 ui.label(t('common.customer')).classes('field-label')
-                ui.select(['Acme Corp', 'Beta GmbH', 'Gamma Ltd', 'Delta AG', 'Epsilon BV'],
+                ui_kit.select(['Acme Corp', 'Beta GmbH', 'Gamma Ltd', 'Delta AG', 'Epsilon BV'],
                           value='Acme Corp').classes('w-full').props('outlined dense')
             with ui.element('div').classes('w-full'):
                 ui.label(t('common.product')).classes('field-label')
-                ui.select(['Widget A', 'Gear Box', 'Control Unit', 'Panel Module'],
+                ui_kit.select(['Widget A', 'Gear Box', 'Control Unit', 'Panel Module'],
                           value='Widget A').classes('w-full').props('outlined dense')
             with ui.row().classes('gap-4 w-full'):
                 with ui.element('div').classes('flex-1'):
@@ -182,11 +184,11 @@ def _new_order_dialog() -> None:
                     ui.number(value=1, min=1, max=999).classes('w-full').props('outlined dense')
                 with ui.element('div').classes('flex-1'):
                     ui.label(t('orders.priority')).classes('field-label')
-                    ui.select([t('orders.priority.normal'), t('orders.priority.high'), t('orders.priority.urgent')], value=t('orders.priority.normal')).classes('w-full').props('outlined dense')
+                    ui_kit.select([t('orders.priority.normal'), t('orders.priority.high'), t('orders.priority.urgent')], value=t('orders.priority.normal')).classes('w-full').props('outlined dense')
         ui.element('div').classes('divider mt-4 mb-4')
         with ui.row().classes('gap-3 justify-end w-full'):
-            ui.button(t('common.cancel'), color='white', on_click=dlg.close).props('flat no-caps').classes('button button-outline button-sm')
-            ui.button(t('orders.create_order'), color='white', on_click=lambda: [
+            ui_kit.button(t('common.cancel'), color='white', on_click=dlg.close).props('flat no-caps').classes('button button-outline button-sm')
+            ui_kit.button(t('orders.create_order'), color='white', on_click=lambda: [
                 notify(t('orders.created'), type='positive', title=t('orders.created_title')),
                 dlg.close(),
             ]).props('flat no-caps').classes('button button-primary button-sm')

@@ -132,6 +132,28 @@ def notify(
     ))
 
 
+# ── Semantic toast variants (charter: type + default title come from here) ──
+
+def notify_success(message: str, **kwargs) -> None:
+    """Green toast — operation succeeded."""
+    notify(message, type='positive', **kwargs)
+
+
+def notify_error(message: str, **kwargs) -> None:
+    """Red toast — operation failed."""
+    notify(message, type='negative', **kwargs)
+
+
+def notify_warning(message: str, **kwargs) -> None:
+    """Amber toast — be careful / destructive action done."""
+    notify(message, type='warning', **kwargs)
+
+
+def notify_info(message: str, **kwargs) -> None:
+    """Blue toast — neutral information."""
+    notify(message, type='info', **kwargs)
+
+
 class _OngoingNotification:
     def __init__(self, toast_id: str) -> None:
         self._id = toast_id

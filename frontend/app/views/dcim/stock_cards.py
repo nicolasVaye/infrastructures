@@ -40,6 +40,8 @@ from __future__ import annotations
 
 from nicegui import ui
 
+import ui_kit
+
 from components.tree_table import tree_table
 from services.i18n import t
 from views.dcim_assets import (
@@ -111,7 +113,7 @@ def search_input(state: dict, key: str, on_change) -> None:
     refreshable: on each keystroke the query is stored in state[key] and
     on_change() (the cards' refresh) re-renders the tables filtered —
     the input itself is not rebuilt, so the focus is kept."""
-    inp = ui.input(value=state.get(key) or '',
+    inp = ui_kit.input(value=state.get(key) or '',
                    placeholder=t('dcim.rack.stock_search'))         .classes('w-full stock-search')         .props('dense outlined clearable')
 
     def _ch(e) -> None:

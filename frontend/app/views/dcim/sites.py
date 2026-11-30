@@ -10,6 +10,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -64,7 +66,10 @@ from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
     _fan_stacked_rooms,
     _geocode,
     _geocode_hit,
+    _geocode_hit_async,
     _geocode_suggest,
+    _geocode_suggest_async,
+    _SUGGEST_MIN_LEN,
     _icon_for,
     _keep_scroll,
     _TREE_SCROLL_JS,
@@ -74,6 +79,7 @@ from views.dcim_assets import (  # noqa: F401 — module split (v7.96)
     _library,
     _mercator_px,
     _reverse_geocode,
+    _reverse_geocode_async,
     _search_marker,
     _zoom_for_hit,
 )
@@ -216,7 +222,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             address_in.props('loading')
 
             async def _fill_address() -> None:
-                rev = await asyncio.to_thread(_reverse_geocode, *reverse)
+                rev = await _reverse_geocode_async(*reverse)
                 try:
                     address_in.value = rev or ''
                     # NiceGUI 3.18: there is NO Element.remove_props()
@@ -929,7 +935,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         # (cached Nominatim round-trip) and send it with the coords.
         # When the geocode fails, the previous address is kept, not
         # wiped.
-        rev = await asyncio.to_thread(_reverse_geocode, lat, lon)
+        rev = await _reverse_geocode_async(lat, lon)
         payload = {'latitude': lat, 'longitude': lon}
         if rev:
             payload['address'] = rev
@@ -1228,7 +1234,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             with ui.column().classes('card w-full gap-1 p-4') \
                     .style('flex:1 1 auto;min-height:0;'):
                 with ui.row().classes('items-center gap-2'):
-                    ui.icon('map', size='0.9rem').classes('text-muted')
+                    ui_kit.icon('map', size='0.9rem').classes('text-muted')
                     ui.label(t('dcim.map.title')).classes('card-title')
                 if admin:
                     # The "clic spécial": with a site selected, a
@@ -1327,8 +1333,8 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                         try:
                             mv = state.get('map_view')
                             near = tuple(mv[0]) if mv and mv[0] else None
-                            hits = await asyncio.to_thread(
-                                _geocode_suggest, q, 5, lang, near)
+                            hits = await _geocode_suggest_async(
+                                q, 5, lang, near)
                         except Exception:
                             hits = []
                         if (search_in.value or '').strip() != q:
@@ -1350,7 +1356,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                         search_in.value = label
                                         _apply_hit(h)
 
-                                    b = ui.button(on_click=_pick) \
+                                    b = ui_kit.button(on_click=_pick) \
                                         .props('flat dense no-caps align=left') \
                                         .classes('w-full sugg-item')
                                     dm = h.get('dist_m')
@@ -1360,7 +1366,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                         with ui.row().classes(
                                                 'items-center no-wrap '
                                                 'gap-2 w-full'):
-                                            ui.icon(h.get('icon') or 'place',
+                                            ui_kit.icon(h.get('icon') or 'place',
                                                     size='18px') \
                                                 .classes('text-muted')
                                             ui.label(label) \
@@ -1378,15 +1384,18 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                         old = state.get('sugg_timer')
                         if old is not None:
                             old.cancel()
-                        if not q:
+                        old_task = state.get('sugg_task')
+                        if old_task is not None:
+                            old_task.cancel()  # real cancellation of the
+                            # in-flight httpx2 requests (to_thread could not)
+                        if len(q) < _SUGGEST_MIN_LEN:
                             _sugg_hide()
                             return
                         lang = current_language()  # event context: slot OK
-                        state['sugg_timer'] = ui.timer(
-                            0.45,
-                            lambda q=q, lang=lang: asyncio.create_task(
-                                _fetch_sugg(q, lang)),
-                            once=True)
+                        def _fire(q=q, lang=lang) -> None:
+                            state['sugg_task'] = asyncio.create_task(
+                                _fetch_sugg(q, lang))
+                        state['sugg_timer'] = ui.timer(0.5, _fire, once=True)
 
                     async def _map_search() -> None:
                         # ASYNC HANDLER (not a background task):
@@ -1404,10 +1413,10 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                         # Enter/button = "go to <place>": pure relevance
                         # (no near) so searching a city name flies to the
                         # city, not to a same-named street at the map edge.
-                        hits = await asyncio.to_thread(
-                            _geocode_suggest, query, 1, current_language())
-                        hit = hits[0] if hits else await asyncio.to_thread(
-                            _geocode_hit, query)
+                        hits = await _geocode_suggest_async(
+                            query, 1, current_language())
+                        hit = hits[0] if hits else await _geocode_hit_async(
+                            query)
                         if hit is None:
                             notify(t('dcim.map.search_none'),
                                    type='warning')
@@ -1425,7 +1434,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                 'border-radius: 8px; padding: 4px 6px; '
                                 'display: flex; gap: 4px; align-items: center; '
                                 'box-shadow: 0 2px 6px rgba(0,0,0,.15);'):
-                            search_in = ui.input(
+                            search_in = ui_kit.input(
                                 placeholder=t('dcim.map.search'),
                                 value=state.get('map_query', '')) \
                                 .props('dense borderless standout '
@@ -1434,12 +1443,12 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                             search_in.on('keydown.enter', _map_search)
                             search_in.on_value_change(_on_query_change)
                             state['search_input'] = search_in
-                            ui.button(icon='search', on_click=_map_search) \
+                            ui_kit.button(icon='search', on_click=_map_search) \
                                 .props('flat dense round') \
                                 .tooltip(t('dcim.tip.search'))
                             # Clear button: resets the search mode (rose pin
                             # + query) — visible only while a search is active.
-                            clear_btn = ui.button(icon='close',
+                            clear_btn = ui_kit.button(icon='close',
                                                   on_click=_clear_search) \
                                 .props('flat dense round') \
                                 .tooltip(t('dcim.map.search_clear'))
@@ -1788,7 +1797,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                          + t('dcim.rooms.count').format(n=len(rooms))) \
                     .classes('text-sm text-muted')
             if admin:
-                ui.button(t('dcim.site.add'), icon='add',
+                ui_kit.button(t('dcim.site.add'), icon='add',
                           on_click=lambda: _site_dialog(None)) \
                     .props('no-caps').classes('button button-primary')
 
@@ -2030,7 +2039,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             _site_props_card(site)
             return
         with ui.column().classes('w-full items-center py-10 gap-2'):
-            ui.icon('touch_app', size='1.6rem').classes('text-muted')
+            ui_kit.icon('touch_app', size='1.6rem').classes('text-muted')
             ui.label(t('dcim.props.none_site')) \
                 .classes('text-sm text-muted').style('text-align:center;')
 
@@ -2043,7 +2052,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         # the room picto" moved to the panel with it). The picto goes
         # BEFORE the label, like every other button's icon (children of
         # an empty-label button render in order).
-        btn = ui.button(on_click=on_click) \
+        btn = ui_kit.button(on_click=on_click) \
             .props('no-caps outline').classes(
                 'button button-ghost w-full justify-start')
         with btn:
@@ -2062,7 +2071,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                    'badge-info')
 
         ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui.input(value=site['name']) \
+        name = ui_kit.input(value=site['name']) \
             .props('outlined dense').classes('w-full')
 
         _init = {'name': site['name']}
@@ -2091,11 +2100,11 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             # aligned) — the add-room keeps its picto on the LEFT.
             with ui.column().classes('w-full gap-2'):
                 _room_picto_button(lambda: _add_room(site))
-                ui.button(t('dcim.delete'), icon='delete',
+                ui_kit.button(t('dcim.delete'), icon='delete',
                           on_click=_delete_this_site) \
                     .props('no-caps outline color=negative') \
                     .classes('button button-ghost w-full')
-        save_btn = ui.button(t('common.save'), icon='save',
+        save_btn = ui_kit.button(t('common.save'), icon='save',
                              on_click=_save) \
             .props('no-caps').classes(
                 'button button-primary w-full' if admin
@@ -2146,10 +2155,10 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         _stocks_section(cache, room, admin, on_change=props_panel.refresh)
 
         ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui.input(value=room['name']) \
+        name = ui_kit.input(value=room['name']) \
             .props('outlined dense').classes('w-full')
         ui.label(t('dcim.col.kind')).classes('field-label')
-        kind = ui.select(
+        kind = ui_kit.select(
             {'room': t('dcim.kind.room'),
              'datacenter': t('dcim.kind.datacenter')},
             value=room['kind']) \
@@ -2209,11 +2218,11 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 async def _delete_this_room() -> None:
                     await _delete_room_flow(room)
 
-                ui.button(t('dcim.delete'), icon='delete',
+                ui_kit.button(t('dcim.delete'), icon='delete',
                           on_click=_delete_this_room) \
                     .props('no-caps outline color=negative') \
                     .classes('button button-ghost')
-            save_btn = ui.button(t('common.save'), icon='save',
+            save_btn = ui_kit.button(t('common.save'), icon='save',
                                  on_click=_save) \
                 .props('no-caps').classes('button button-primary')
         save_btn.disable()
@@ -2257,7 +2266,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                'white-space:nowrap;max-width:60%;')
 
         ui.label(t('dcim.stock.name')).classes('field-label')
-        name = ui.input(value=stock['name']) \
+        name = ui_kit.input(value=stock['name']) \
             .props('outlined dense').classes('w-full')
 
         _init = {'name': stock['name']}
@@ -2296,11 +2305,11 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 'card-footer justify-between' if admin
                 else 'card-footer justify-end'):
             if admin:
-                ui.button(t('dcim.delete'), icon='delete',
+                ui_kit.button(t('dcim.delete'), icon='delete',
                           on_click=_do_delete) \
                     .props('no-caps outline color=negative') \
                     .classes('button button-ghost')
-            save_btn = ui.button(t('common.save'), icon='save',
+            save_btn = ui_kit.button(t('common.save'), icon='save',
                                  on_click=_save) \
                 .props('no-caps').classes('button button-primary')
             save_btn.disable()
@@ -2343,7 +2352,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                       if s['id'] == st_id), None)
         if stock is None:
             with ui.column().classes('w-full items-center py-10 gap-2'):
-                ui.icon('inventory_2', size='1.6rem').classes('text-muted')
+                ui_kit.icon('inventory_2', size='1.6rem').classes('text-muted')
                 ui.label(t('dcim.stock.none_selected')) \
                     .classes('text-sm text-muted')
             return
@@ -2497,7 +2506,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         rack = next((r for r in racks if r['id'] == rid), None)
         if rack is None:
             with ui.column().classes('w-full items-center py-10 gap-2'):
-                ui.icon('dns', size='1.6rem').classes('text-muted')
+                ui_kit.icon('dns', size='1.6rem').classes('text-muted')
                 ui.label(t('dcim.props.none')).classes('text-sm text-muted')
             return
         _rack_equip(rack)
@@ -2562,7 +2571,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                        'display:flex;flex-direction:column;'
                        'overflow:hidden;'):
             with ui.element('div').classes('col-restore-hint'):
-                ui.icon('keyboard_arrow_right', size='1.1rem') \
+                ui_kit.icon('keyboard_arrow_right', size='1.1rem') \
                     .tooltip(t('dcim.col.restore'))
             sites_table()
             # The refreshable container fills the card so the tree table
@@ -2673,7 +2682,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 .style(f'flex:0 0 {panel_eff}px;width:{panel_eff}px;'
                        'overflow-y:auto;'):
             with ui.element('div').classes('col-restore-hint'):
-                ui.icon('keyboard_arrow_left', size='1.1rem') \
+                ui_kit.icon('keyboard_arrow_left', size='1.1rem') \
                     .tooltip(t('dcim.col.restore'))
             props_panel()
     # The splitters' drag listeners are DOCUMENT-delegated and guarded

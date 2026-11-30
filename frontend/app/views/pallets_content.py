@@ -1,6 +1,8 @@
 """Pallets page: inventory cards, KPI row and per-location capacity summary table."""
 
 from nicegui import ui
+
+import ui_kit
 from components.notifications import notify
 from services.i18n import t
 
@@ -41,7 +43,7 @@ def content() -> None:
         with ui.column().classes('gap-1'):
             ui.label(t('pallets.title')).classes('page-title')
             ui.label(t('pallets.subtitle')).classes('text-sm text-muted')
-        ui.button(t('pallets.add'), color='white',
+        ui_kit.button(t('pallets.add'), color='white',
                   on_click=lambda: notify(t('pallets.reg_soon'), type='info')).props('flat no-caps').classes('button button-primary')
     ui.element('div').classes('divider mb-4')
 
@@ -66,7 +68,7 @@ def content() -> None:
             with ui.element('div').classes('card').style('min-width:130px;flex:1'):
                 with ui.row().classes('items-start justify-between mb-3'):
                     ui.label(label).classes('label-text')
-                    ui.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
+                    ui_kit.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
                 ui.label(value).classes(f'text-2xl font-bold {color}')
                 ui.label(sub).classes('text-xs text-muted mt-1')
 
@@ -93,7 +95,7 @@ def content() -> None:
                 with ui.column().classes('gap-1 mb-3'):
                     ui.label(p['type']).classes('text-sm font-medium')
                     with ui.row().classes('items-center gap-1'):
-                        ui.icon('location_on').style('font-size:13px;color:var(--muted-fg)')
+                        ui_kit.icon('location_on').style('font-size:13px;color:var(--muted-fg)')
                         ui.label(p['location']).classes('text-xs text-faint')
                 # Load bar
                 with ui.element('div').classes('w-full mb-3'):
@@ -110,9 +112,9 @@ def content() -> None:
                 # Actions
                 ui.element('div').classes('divider mt-0 mb-2')
                 with ui.row().classes('gap-2'):
-                    ui.button(t('common.move'), color='white',
+                    ui_kit.button(t('common.move'), color='white',
                               on_click=lambda pid=p['id']: notify(t('pallets.move_scheduled').format(id=pid), type='info')).props('flat no-caps').classes('button button-outline button-sm')
-                    ui.button(t('common.inspect'), color='white',
+                    ui_kit.button(t('common.inspect'), color='white',
                               on_click=lambda pid=p['id']: notify(t('pallets.inspect_queued').format(id=pid), type='warning')).props('flat no-caps').classes('button button-ghost button-sm')
 
     # Location summary

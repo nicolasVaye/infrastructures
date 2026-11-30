@@ -12,6 +12,8 @@ from typing import Callable
 
 from nicegui import ui
 
+import ui_kit
+
 from services.i18n import t
 
 
@@ -34,14 +36,14 @@ def pager(total: int, page: int, size: int, on_change: Callable[[int], None]) ->
     with ui.row().classes('w-full items-center justify-end gap-2 pt-2 no-wrap'):
         ui.label(t('common.pager.showing').format(
             frm=start, to=end, total=total)).classes('text-xs text-muted')
-        prev = ui.button(icon='chevron_left',
+        prev = ui_kit.button(icon='chevron_left',
                          on_click=lambda: on_change(max(1, page - 1)))
         prev.props('flat dense outline no-caps').classes('button button-ghost') \
             .tooltip(t('common.pager.prev'))
         if page <= 1:
             prev.disable()
         ui.label(f'{page} / {pages}').classes('text-xs text-muted')
-        nxt = ui.button(icon='chevron_right',
+        nxt = ui_kit.button(icon='chevron_right',
                         on_click=lambda: on_change(min(pages, page + 1)))
         nxt.props('flat dense outline no-caps').classes('button button-ghost') \
             .tooltip(t('common.pager.next'))

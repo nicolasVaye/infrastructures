@@ -9,11 +9,13 @@ only keeps the UI builders that need the content() closure.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 import re
 from pathlib import Path
 
+import httpx2
 from nicegui import ui
 
 # -- integrated picture library (assets/dcim/library.json) -------------------
@@ -1238,6 +1240,12 @@ def _cluster_layout(located: list, zoom: float):
 # -- site geocoding (map) ------------------------------------------------------
 _GEOCODE_CACHE: dict = {}
 _BAN_BASE = 'https://api-adresse.data.gouv.fr'
+_GEO_TIMEOUT = 2.0      # per-provider HTTP timeout (s) — was 5: Photon
+                        # alone ate the whole budget from this network
+_GEO_RETRY_SLEEP = 0.3  # BAN 429 retry backoff (was 1.0 s)
+_SUGGEST_MIN_LEN = 3    # autocomplete does not fire below 3 chars
+_PHOTON_TIMEOUT = 5.0   # Photon leash (s): slow (~5 s here) but the only
+                        # prefix-matching provider — kept cancellable
 
 
 def _looks_french(q: str) -> bool:
@@ -1263,12 +1271,12 @@ def _ban_features(query: str, limit: int) -> list:
             req = urllib.request.Request(
                 url, headers={'User-Agent':
                               'infrastructures-dcim/1.0 (site map)'})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
                 return (json.load(resp) or {}).get('features') or []
         except Exception:  # noqa: BLE001 — offline / throttled
             if attempt == 2:
                 return []
-            time.sleep(1.0)
+            time.sleep(_GEO_RETRY_SLEEP)
 
 
 def _ban_candidates(query: str) -> list:
@@ -1351,7 +1359,7 @@ def _ban_reverse(lat: float, lon: float):
                + urllib.parse.urlencode({'lat': lat, 'lon': lon}))
         req = urllib.request.Request(
             url, headers={'User-Agent': 'infrastructures-dcim/1.0 (site map)'})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
             feats = (json.load(resp) or {}).get('features') or []
         if feats:
             return (feats[0].get('properties') or {}).get('label')
@@ -1384,7 +1392,7 @@ def _geocode(query: str):
                 url,
                 headers={'User-Agent':
                          'infrastructures-dcim/1.0 (site map)'})
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
                 hits = json.load(resp)
             return ((float(hits[0]['lat']), float(hits[0]['lon']))
                     if hits else None)
@@ -1420,7 +1428,7 @@ def _reverse_geocode(lat: float, lon: float):
                f'&lon={lon}&format=json&limit=1')
         req = urllib.request.Request(
             url, headers={'User-Agent': 'infrastructures-dcim/1.0 (site map)'})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
             data = json.load(resp)
         result = data.get('display_name') if data else None
     except Exception:  # noqa: BLE001 — offline / throttled: no address
@@ -1454,7 +1462,7 @@ def _geocode_hit(query: str):
                + '&addressdetails=0')
         req = urllib.request.Request(
             url, headers={'User-Agent': 'infrastructures-dcim/1.0 (site map)'})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
             hits = json.load(resp)
         hit = hits[0] if hits else None
     except Exception:  # noqa: BLE001 — offline / throttled: no result
@@ -1510,103 +1518,57 @@ def _fold(s) -> str:
                                       (s or '').casefold())).strip()
 
 
-def _geocode_suggest(query: str, limit: int = 5,
-                     lang: str | None = None,
-                     near: tuple | None = None) -> list:
-    """Autocomplete suggestions for the map search box.
+def _photon_hit(f: dict) -> dict | None:
+    """One Photon GeoJSON feature shaped like a Nominatim hit (shared by the
+    sync and the async suggest paths). None when the feature has no point."""
+    props = f.get('properties') or {}
+    coords = (f.get('geometry') or {}).get('coordinates') or []
+    if len(coords) < 2:
+        return None
+    lon, lat = coords[0], coords[1]
+    # display name from the parts, skipping repeated parts
+    parts = [props.get('name'), props.get('housenumber'),
+             props.get('street'),
+             props.get('city') or props.get('town')
+             or props.get('village') or props.get('district'),
+             props.get('state'), props.get('country')]
+    label, seen = [], set()
+    for part in parts:
+        if part and str(part).casefold() not in seen:
+            seen.add(str(part).casefold())
+            label.append(str(part))
+    # name carries the house number too ('12 Rue de France'),
+    # so the house-number boost in _rank also fires on Photon
+    # hits (props['name'] alone is the bare street name)
+    name = ' '.join(x for x in (props.get('housenumber'),
+                                props.get('name')
+                                or props.get('street')) if x)
+    return {'lat': str(lat), 'lon': str(lon),
+            'display_name': ', '.join(label),
+            'name': name,
+            'type': props.get('type') or '',
+            'icon': _hit_icon(props)}
 
-    Photon (photon.komoot.io) does real PREFIX matching — Nominatim's
-    /search does not ('marchep' -> [] while 'marcheprime' matches), which
-    was the 'no suggestion for partial words' bug. Nominatim stays as a
-    fallback when Photon is unreachable.
 
-    Results are DEDUPLICATED (same label or same rounded point) and
-    SORTED: with ``near`` (the map's current center, (lat, lon)) a
-    COARSE DISTANCE BUCKET comes first (<50 km, <500 km, else) so the
-    hits around the zoomed area lead the list — Google-Maps style —
-    then exact name match, name prefix, place rank (city > town >
-    street > house), then exact distance, then alphabetically.
-    Without ``near``: relevance only (exact, prefix, rank, alpha).
-    Each kept hit carries 'dist_m' (meters to near, None without
-    near). Only
-    successful non-empty responses are cached (keyed with the near
-    point rounded to ~1 km, so panning inside that cell reuses the
-    cache) — a transient 429/403 must be retried on the next keystroke,
-    not remembered."""
-    import urllib.parse
-    import urllib.request
-    if not query:
-        return []
-    near_key = (round(float(near[0]), 2), round(float(near[1]), 2)) if near \
-        else None
-    key = ('suggest', query, limit, lang, near_key)
-    if key in _GEOCODE_CACHE:
-        return _GEOCODE_CACHE[key]
-    hits: list = []
-    if _looks_french(query):  # BAN: exact French addresses lead the list
-        hits.extend(_ban_hits(query, limit))
-    try:
-        params = {'q': query, 'limit': str(limit * 2)}
-        if lang:
-            params['lang'] = lang
-        url = ('https://photon.komoot.io/api/?'
-               + urllib.parse.urlencode(params))
-        req = urllib.request.Request(
-            url, headers={'User-Agent': 'infrastructures-dcim/1.0 (site map)'})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.load(resp)
-        for f in data.get('features', []):
-            props = f.get('properties') or {}
-            coords = (f.get('geometry') or {}).get('coordinates') or []
-            if len(coords) < 2:
-                continue
-            lon, lat = coords[0], coords[1]
-            # display name from the parts, skipping repeated parts
-            parts = [props.get('name'), props.get('housenumber'),
-                     props.get('street'),
-                     props.get('city') or props.get('town')
-                     or props.get('village') or props.get('district'),
-                     props.get('state'), props.get('country')]
-            label, seen = [], set()
-            for part in parts:
-                if part and str(part).casefold() not in seen:
-                    seen.add(str(part).casefold())
-                    label.append(str(part))
-            # name carries the house number too ('12 Rue de France'),
-            # so the house-number boost in _rank also fires on Photon
-            # hits (props['name'] alone is the bare street name)
-            name = ' '.join(x for x in (props.get('housenumber'),
-                                        props.get('name')
-                                        or props.get('street')) if x)
-            hits.append({'lat': str(lat), 'lon': str(lon),
-                         'display_name': ', '.join(label),
-                         'name': name,
-                         'type': props.get('type') or '',
-                         'icon': _hit_icon(props)})
-    except Exception:  # noqa: BLE001 — Photon down: fall back below
-        pass  # keep any BAN hits already collected
-    if not hits:  # Photon unreachable or empty: Nominatim full-text
-        try:
-            params = {'q': query, 'format': 'json', 'limit': str(limit),
-                      'addressdetails': '0'}
-            if lang:
-                params['accept-language'] = lang
-            url = ('https://nominatim.openstreetmap.org/search?'
-                   + urllib.parse.urlencode(params))
-            req = urllib.request.Request(
-                url, headers={'User-Agent':
-                              'infrastructures-dcim/1.0 (site map)'})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                for h in json.load(resp):
-                    hits.append({'lat': h.get('lat'), 'lon': h.get('lon'),
-                                 'display_name': h.get('display_name') or '',
-                                 'name': h.get('name') or '',
-                                 'type': h.get('type') or '',
-                                 'class': h.get('class') or '',
-                                 'addresstype': h.get('addresstype') or '',
-                                 'icon': _hit_icon(h)})
-        except Exception:  # noqa: BLE001 — offline: no suggestion
-            hits = []
+def _nominatim_hit(h: dict) -> dict:
+    """One raw Nominatim search hit, shaped like a suggestion (shared by the
+    sync and the async paths)."""
+    return {'lat': h.get('lat'), 'lon': h.get('lon'),
+            'display_name': h.get('display_name') or '',
+            'name': h.get('name') or '',
+            'type': h.get('type') or '',
+            'class': h.get('class') or '',
+            'addresstype': h.get('addresstype') or '',
+            'icon': _hit_icon(h)}
+
+
+def _finalize_suggest(hits: list, query: str, limit: int, near, key) -> list:
+    """Rank + dedupe raw provider hits (shared by sync/async suggest).
+    Caches the result under `key` AND under every prefix of the query
+    (>= _SUGGEST_MIN_LEN chars, same limit/lang/near) so the NEXT keystroke
+    can be answered from cache without a network call (_suggest_prefix_hit).
+    Only successful non-empty responses are cached — a transient 429/403
+    must be retried on the next keystroke, not remembered."""
     qfold = _fold(query)
 
     if near:
@@ -1659,7 +1621,272 @@ def _geocode_suggest(query: str, limit: int = 5,
             break
     if out:
         _GEOCODE_CACHE[key] = out
+        lang, near_key = key[3], key[4]
+        for n in range(_SUGGEST_MIN_LEN, len(query) + 1):
+            _GEOCODE_CACHE[('suggest', query[:n], limit, lang, near_key)] = out
     return out
+
+
+def _suggest_prefix_hit(query: str, limit: int, lang, near_key):
+    """Longest cached PREFIX (>= _SUGGEST_MIN_LEN chars) of `query` with the
+    same limit/lang/near, its hits filtered by the typed text: answers the
+    next keystroke without any network call. None when no usable prefix."""
+    qfold = _fold(query)
+    for n in range(len(query) - 1, _SUGGEST_MIN_LEN - 1, -1):
+        pkey = ('suggest', query[:n], limit, lang, near_key)
+        if pkey in _GEOCODE_CACHE:
+            out = [h for h in _GEOCODE_CACHE[pkey]
+                   if qfold in _fold(h.get('display_name'))
+                   or qfold in _fold(h.get('name'))]
+            return out[:limit] if out else None
+    return None
+
+
+def _geocode_suggest(query: str, limit: int = 5,
+                     lang: str | None = None,
+                     near: tuple | None = None) -> list:
+    """Autocomplete suggestions for the map search box.
+
+    Photon (photon.komoot.io) does real PREFIX matching — Nominatim's
+    /search does not ('marchep' -> [] while 'marcheprime' matches), which
+    was the 'no suggestion for partial words' bug. Nominatim stays as a
+    fallback when Photon is unreachable.
+
+    Results are DEDUPLICATED (same label or same rounded point) and
+    SORTED: with ``near`` (the map's current center, (lat, lon)) a
+    COARSE DISTANCE BUCKET comes first (<50 km, <500 km, else) so the
+    hits around the zoomed area lead the list — Google-Maps style —
+    then exact name match, name prefix, place rank (city > town >
+    street > house), then exact distance, then alphabetically.
+    Without ``near``: relevance only (exact, prefix, rank, alpha).
+    Each kept hit carries 'dist_m' (meters to near, None without
+    near). Only
+    successful non-empty responses are cached (keyed with the near
+    point rounded to ~1 km, so panning inside that cell reuses the
+    cache) — a transient 429/403 must be retried on the next keystroke,
+    not remembered."""
+    import urllib.parse
+    import urllib.request
+    if not query:
+        return []
+    near_key = (round(float(near[0]), 2), round(float(near[1]), 2)) if near \
+        else None
+    key = ('suggest', query, limit, lang, near_key)
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+    hits: list = []
+    if _looks_french(query):  # BAN: exact French addresses lead the list
+        hits.extend(_ban_hits(query, limit))
+    if not hits:  # Photon (prefix matching) only when BAN did not answer —
+        try:      # Photon is the slow provider (~5 s from some networks)
+            params = {'q': query, 'limit': str(limit * 2)}
+            if lang:
+                params['lang'] = lang
+            url = ('https://photon.komoot.io/api/?'
+                   + urllib.parse.urlencode(params))
+            req = urllib.request.Request(
+                url, headers={'User-Agent':
+                              'infrastructures-dcim/1.0 (site map)'})
+            with urllib.request.urlopen(req, timeout=_PHOTON_TIMEOUT) as resp:
+                data = json.load(resp)
+            for f in data.get('features', []):
+                h = _photon_hit(f)
+                if h is not None:
+                    hits.append(h)
+        except Exception:  # noqa: BLE001 — Photon down: fall back below
+            pass  # keep any BAN hits already collected
+    if not hits:  # Photon unreachable or empty: Nominatim full-text
+        try:
+            params = {'q': query, 'format': 'json', 'limit': str(limit),
+                      'addressdetails': '0'}
+            if lang:
+                params['accept-language'] = lang
+            url = ('https://nominatim.openstreetmap.org/search?'
+                   + urllib.parse.urlencode(params))
+            req = urllib.request.Request(
+                url, headers={'User-Agent':
+                              'infrastructures-dcim/1.0 (site map)'})
+            with urllib.request.urlopen(req, timeout=_GEO_TIMEOUT) as resp:
+                for h in json.load(resp):
+                    hits.append(_nominatim_hit(h))
+        except Exception:  # noqa: BLE001 — offline: no suggestion
+            hits = []
+    return _finalize_suggest(hits, query, limit, near, key)
+
+
+# -- async geocoding for the map search box ---------------------------------
+# The search box needs REAL cancellation + short timeouts: the sync urllib
+# calls run in asyncio.to_thread, which CANNOT be cancelled — fast typing
+# stacked several 5 s-timeout requests and triggered Nominatim 429 cascades.
+# httpx2 tasks are cancelled on the next keystroke (sites.py cancels the
+# previous sugg task). Provider order: BAN (France, house-number precise) ->
+# Photon (prefix matching, skipped when the BAN answered — it is the slow
+# one) -> Nominatim (fallback). Every provider is capped at _GEO_TIMEOUT.
+
+_GEO_UA = {'User-Agent': 'infrastructures-dcim/1.0 (site map)'}
+
+
+async def _http_json_async(url: str, params: dict,
+                           timeout: float = _GEO_TIMEOUT):
+    """GET url?params as JSON via httpx2 (cancellable, short timeout).
+    Raises on HTTP error / timeout — callers treat any exception as
+    'provider unavailable'."""
+    async with httpx2.AsyncClient(timeout=timeout, headers=_GEO_UA) as client:
+        r = await client.get(url, params=params)
+        r.raise_for_status()
+        return r.json()
+
+
+async def _with_timeout(coro, timeout: float = _GEO_TIMEOUT, default=None):
+    """await coro capped at `timeout`; TimeoutError/HTTP errors -> `default`.
+    CancelledError (BaseException) propagates: cancellation must work."""
+    try:
+        return await asyncio.wait_for(coro, timeout)
+    except TimeoutError:  # asyncio.TimeoutError is this alias on 3.11+
+        return default
+    except Exception:  # noqa: BLE001 — provider down / throttled
+        return default
+
+
+async def _ban_features_async(query: str, limit: int) -> list:
+    """Raw BAN GeoJSON features; one quick retry on failure (429 rate-limit).
+    [] on failure — the caller falls through to the next provider."""
+    for attempt in (1, 2):
+        try:
+            data = await _http_json_async(
+                _BAN_BASE + '/search/', {'q': query, 'limit': limit})
+            return (data or {}).get('features') or []
+        except Exception:  # noqa: BLE001 — offline / throttled
+            if attempt == 2:
+                return []
+            await asyncio.sleep(_GEO_RETRY_SLEEP)
+    return []
+
+
+async def _ban_hits_async(query: str, limit: int) -> list:
+    feats = await _ban_features_async(query, limit)
+    return [h for h in (_ban_hit(f) for f in feats) if h]
+
+
+async def _photon_hits_async(query: str, limit: int,
+                             lang: str | None) -> list:
+    params: dict = {'q': query, 'limit': limit}
+    if lang:
+        params['lang'] = lang
+    try:
+        data = await _http_json_async('https://photon.komoot.io/api/', params,
+                                      timeout=_PHOTON_TIMEOUT)
+    except Exception:  # noqa: BLE001 — Photon down: caller falls back
+        return []
+    return [h for h in (_photon_hit(f) for f in data.get('features', []))
+            if h is not None]
+
+
+async def _nominatim_search_async(query: str, limit: int,
+                                  lang: str | None) -> list:
+    params: dict = {'q': query, 'format': 'json', 'limit': limit,
+                    'addressdetails': '0'}
+    if lang:
+        params['accept-language'] = lang
+    try:
+        data = await _http_json_async(
+            'https://nominatim.openstreetmap.org/search', params)
+    except Exception:  # noqa: BLE001 — offline: no suggestion
+        return []
+    return [_nominatim_hit(h) for h in data]
+
+
+async def _geocode_suggest_async(query: str, limit: int = 5,
+                                 lang: str | None = None,
+                                 near: tuple | None = None) -> list:
+    """Async twin of _geocode_suggest for the map search box: cancellable,
+    _GEO_TIMEOUT per provider, Photon skipped when the BAN answered, and a
+    prefix cache (the next keystroke reuses the previous result, filtered
+    by the typed text). Returns the same shaped hit list."""
+    if not query:
+        return []
+    near_key = (round(float(near[0]), 2), round(float(near[1]), 2)) if near \
+        else None
+    key = ('suggest', query, limit, lang, near_key)
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+    pre = _suggest_prefix_hit(query, limit, lang, near_key)
+    if pre is not None:
+        return pre
+    hits: list = []
+    if _looks_french(query):  # BAN: exact French addresses lead the list
+        hits = await _with_timeout(_ban_hits_async(query, limit), default=[])
+    if not hits:  # BAN did not answer: Photon + Nominatim in PARALLEL —
+        # Photon wins when it answers (prefix matching), else Nominatim.
+        # Photon gets the longer _PHOTON_TIMEOUT leash; both stay cancellable.
+        photon, nom = await asyncio.gather(
+            _with_timeout(_photon_hits_async(query, limit * 2, lang),
+                          timeout=_PHOTON_TIMEOUT, default=[]),
+            _with_timeout(_nominatim_search_async(query, limit, lang),
+                          default=[]))
+        hits = photon or nom
+    return _finalize_suggest(hits, query, limit, near, key)
+
+
+async def _geocode_hit_async(query: str):
+    """Async twin of _geocode_hit: cancellable, _GEO_TIMEOUT per provider,
+    BAN first for French queries (house-number precise hit). Caches only
+    successful hits — a transient 429/403 must be retried, not remembered."""
+    key = ('hit', query)
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+    if not query:
+        return None
+    hit = None
+    if _looks_french(query):
+        ban = await _with_timeout(_ban_hits_async(query, 1), default=[])
+        if ban:
+            hit = ban[0]
+    if hit is None:
+        nom = await _with_timeout(_nominatim_search_async(query, 1, None),
+                                  default=[])
+        hit = nom[0] if nom else None
+    if hit is not None:
+        _GEOCODE_CACHE[key] = hit
+    return hit
+
+
+async def _reverse_geocode_async(lat: float, lon: float):
+    """Async twin of _reverse_geocode: BAN reverse (house number) and
+    Nominatim reverse in parallel, BAN wins. Cached per rounded point;
+    failures are never cached."""
+    if lat is None or lon is None:
+        return None
+    key = ('rev', round(lat, 5), round(lon, 5))
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+
+    async def _ban_rev():
+        try:
+            data = await _http_json_async(_BAN_BASE + '/reverse/',
+                                          {'lat': lat, 'lon': lon})
+            feats = (data or {}).get('features') or []
+            return (feats[0].get('properties') or {}).get('label') \
+                if feats else None
+        except Exception:  # noqa: BLE001 — outside France / offline
+            return None
+
+    async def _nom_rev():
+        try:
+            data = await _http_json_async(
+                'https://nominatim.openstreetmap.org/reverse',
+                {'lat': lat, 'lon': lon, 'format': 'json', 'limit': 1})
+            return data.get('display_name') if data else None
+        except Exception:  # noqa: BLE001 — offline
+            return None
+
+    ban, nom = await asyncio.gather(
+        _with_timeout(_ban_rev(), default=None),
+        _with_timeout(_nom_rev(), default=None))
+    result = ban or nom
+    if result is not None:
+        _GEOCODE_CACHE[key] = result
+    return result
 
 
 def _zoom_for_hit(hit) -> int:

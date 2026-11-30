@@ -16,6 +16,8 @@ from collections import Counter
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog, info_dialog
 from components.notifications import notify
 from components.pager import pager
@@ -170,7 +172,7 @@ def content() -> None:
             if inactive:
                 img.style('filter: grayscale(1); opacity: 0.5;')
         else:
-            icon = ui.icon('person', size='1rem').classes('text-muted')
+            icon = ui_kit.icon('person', size='1rem').classes('text-muted')
             if inactive:
                 icon.style('opacity: 0.5;')
         with ui.column().classes('flex-1 gap-0'):
@@ -178,24 +180,24 @@ def content() -> None:
                 ui.label(s['username']).classes('truncate')
                 if s['username'] == app.storage.user.get('username'):
                     with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                        ui.icon('verified_user', size='0.9rem')
+                        ui_kit.icon('verified_user', size='0.9rem')
                         ui.label(t('sessions.you'))
                 # Local vs federated (IdP) source — same badge style
                 # as the Users tab.
                 if s.get('auth_provider') == 'idp' and s.get('idp_name'):
                     with ui.element('span').classes('badge badge-info').style('gap: 4px;'):
-                        ui.icon('vpn_key', size='0.9rem')
+                        ui_kit.icon('vpn_key', size='0.9rem')
                         ui.label(s['idp_name'])
                 else:
                     with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                        ui.icon('person', size='0.9rem')
+                        ui_kit.icon('person', size='0.9rem')
                         ui.label(t('users.source.local'))
                 if inactive:
                     # Stale: silent for longer than the heartbeat TTL —
                     # the browser left without logout, the cleanup job
                     # will sweep the row.
                     with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                        ui.icon('cloud_off', size='0.9rem')
+                        ui_kit.icon('cloud_off', size='0.9rem')
                         ui.label(t('users.offline'))
             if state['counts'][s['username']] > 1:
                 # Informational: how many OTHER active sessions the
@@ -211,7 +213,7 @@ def content() -> None:
         s = state['data'][sid]
         icon = _client_icons.get(s.get('client'), 'devices')
         with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-            ui.icon(icon, size='0.9rem')
+            ui_kit.icon(icon, size='0.9rem')
             ui.label(s.get('client') or 'unknown')
         # User-agent summary (e.g. "Chrome - Windows") under
         # the client badge; the tooltip carries the full UA.
@@ -307,10 +309,10 @@ def content() -> None:
                 safe_auto_refresh(_reload)()
 
             with ui.element('div').style('width: 90px;'):
-                with ui.button(icon='logout', on_click=_kick) \
+                with ui_kit.button(icon='logout', on_click=_kick) \
                         .props('flat dense color=negative'):
                     # Destructive action: red tooltip (design-system pattern).
-                    ui.tooltip(t('sessions.revoke')).classes('tooltip tooltip-danger')
+                    ui_kit.tooltip(t('sessions.revoke')).classes('tooltip tooltip-danger')
         return {'cells': cells, 'sigs': sigs}
 
     def _render_chips() -> None:
@@ -328,7 +330,7 @@ def content() -> None:
             ).style('gap: 6px;' + (' box-shadow: 0 0 0 2px #3b82f6;' if active else '')).on(
                 'click', lambda _, u=username: _select_user(u)
             ):
-                ui.icon('person', size='0.9rem')
+                ui_kit.icon('person', size='0.9rem')
                 ui.label(f'{username} ({count})')
 
     def _select_user(username: str) -> None:
@@ -372,7 +374,7 @@ def content() -> None:
             with rows:
                 if not order:
                     with ui.column().classes('card w-full items-center gap-2 p-8'):
-                        ui.icon('cloud_off', size='2rem').classes('text-muted')
+                        ui_kit.icon('cloud_off', size='2rem').classes('text-muted')
                         ui.label(t('sessions.empty')).classes('text-muted')
                 for sid in order:
                     state['rows'][sid] = _make_row(sid)
@@ -406,14 +408,14 @@ def content() -> None:
     # waiting for the nightly cleanup job). Static: both only feed the
     # state consumed by _fetch/_apply.
     with ui.row().classes('w-full items-center gap-4 mb-2 no-wrap'):
-        search_input = ui.input(placeholder=t('sessions.filter.search')) \
+        search_input = ui_kit.input(placeholder=t('sessions.filter.search')) \
             .props('outlined dense clearable') \
             .style('max-width: 280px;')
         search_input.on_value_change(lambda e: (
             state.update(search=(e.value or '').strip().lower(), page=1),
             safe_auto_refresh(_apply)(),
         ))
-        inactive_switch = ui.switch(t('sessions.filter.inactive')).props('dense')
+        inactive_switch = ui_kit.switch(t('sessions.filter.inactive')).props('dense')
         inactive_switch.on_value_change(lambda e: (
             state.update(show_inactive=bool(e.value), page=1),
             safe_auto_refresh(_reload)(),

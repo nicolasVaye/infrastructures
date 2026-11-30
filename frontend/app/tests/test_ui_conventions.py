@@ -4,13 +4,11 @@ Goal (see ``upgrade-nicegui.md`` at the repo root): keep the NiceGUI/Quasar
 coupling from GROWING so that a future NiceGUI 4 upgrade has as few touch
 points as possible. Two mechanisms:
 
-1. PER-FILE rule — any file NOT in the LEGACY_* lists must be "clean":
-   - app code: no raw ``ui.<wrapped element>(...)`` call (use ``ui_kit``),
-     no ``.q-*`` CSS selector (JS inline included);
-   - e2e scripts: no ``.q-*`` selector (use ``tid('...')`` = data-testid).
-2. RATCHET — the TOTAL counts may only go DOWN. When you migrate a file to
-   the conventions: remove it from the LEGACY_* list AND lower the
-   corresponding MAX_* constant by the number of occurrences you removed.
+1. PER-FILE rule — app code: no raw ``ui.<wrapped element>(...)`` call
+   (ui_kit mandatory everywhere since the full migration), no ``.q-*`` CSS
+   selector outside LEGACY_APP_Q_FILES; e2e scripts: no ``.q-*`` selector
+   outside LEGACY_E2E_Q_FILES (use ``tid('...')`` = data-testid).
+2. RATCHET — the TOTAL counts may only go DOWN (raw ui.* calls are at 0).
 
 If one of these tests fails, the message tells you which file/line is
 offending and how to fix it.
@@ -37,60 +35,25 @@ _RAW_UI_CALL = re.compile(r'\bui\.(?:' + '|'.join(WRAPPED_ELEMENTS) + r')\(')
 _Q_SELECTOR = re.compile(r'\.q-[a-z][a-z0-9-]*')
 
 # ── RATCHETS (do NOT raise — lower them when migrating a file) ──────────────
-MAX_RAW_UI_CALLS = 385      # raw ui.<wrapped>( calls left in frontend/app
-MAX_APP_Q_SELECTORS = 37    # .q-* selectors in frontend/app/**/*.py
+# 2026-11-30: FULL MIGRATION DONE — every wrapped widget goes through ui_kit,
+# so the ratchet is 0 and LEGACY_RAW_CALL_FILES is empty: the per-file rule
+# below now applies to EVERY app file. Any new raw ui.<wrapped>( call fails.
+MAX_RAW_UI_CALLS = 0        # raw ui.<wrapped>( calls left in frontend/app
+MAX_APP_Q_SELECTORS = 28    # .q-* selectors in frontend/app/**/*.py
 MAX_E2E_Q_SELECTORS = 193   # .q-* selectors in scripts/e2e/*.py
 MAX_CSS_Q_SELECTORS = 170   # .q-* selectors in global-css.css
 
 # Files that may still violate the per-file rules until they are migrated.
 # Paths relative to frontend/ (app code) or basenames (e2e).
-_EXCLUDED_APP_FILES = {'app/ui_kit.py', 'app/tests/test_ui_conventions.py'}
-LEGACY_RAW_CALL_FILES = frozenset({
-    "app/components/dialogs.py",
-    "app/components/dropzone.py",
-    "app/components/edit_dialog.py",
-    "app/components/pager.py",
-    "app/components/password_form.py",
-    "app/components/sidebar_hint.py",
-    "app/components/tree_table.py",
-    "app/header.py",
-    "app/views/audit_content.py",
-    "app/views/change_password_content.py",
-    "app/views/_common.py",
-    "app/views/dashboard_content.py",
-    "app/views/dcim/common.py",
-    "app/views/dcim_content.py",
-    "app/views/dcim/devices.py",
-    "app/views/dcim/models.py",
-    "app/views/dcim/plan.py",
-    "app/views/dcim/rack_view.py",
-    "app/views/dcim/sites.py",
-    "app/views/dcim/stock_cards.py",
-    "app/views/design_system_content.py",
-    "app/views/examples_content.py",
-    "app/views/icons_content.py",
-    "app/views/idps_content.py",
-    "app/views/jobs_content.py",
-    "app/views/job_secrets_content.py",
-    "app/views/job_sources_content.py",
-    "app/views/login_content.py",
-    "app/views/oidc_callback_content.py",
-    "app/views/orders_content.py",
-    "app/views/packings_content.py",
-    "app/views/pallets_content.py",
-    "app/views/passwords_content.py",
-    "app/views/print_demo_content.py",
-    "app/views/production_content.py",
-    "app/views/sessions_content.py",
-    "app/views/settings_content.py",
-    "app/views/shipping_content.py",
-    "app/views/users_content.py",
-    "app/views/user_settings_content.py",
-    "app/views/workers_content.py",
-})
+# ui_kit itself, and the two meta-test files (their comments/strings quote
+# raw patterns on purpose, e.g. "ui.button(flat=True) raises TypeError").
+_EXCLUDED_APP_FILES = {'app/ui_kit.py', 'app/tests/test_ui_conventions.py',
+                       'app/tests/test_components.py'}
+# Full migration done: no legacy files left — the per-file rule applies
+# to EVERY app file (ui_kit mandatory everywhere).
+LEGACY_RAW_CALL_FILES: frozenset[str] = frozenset()
 LEGACY_APP_Q_FILES = frozenset({
     "app/components/tree_table.py",
-    "app/main.py",
     "app/views/dcim/stock_cards.py",
     "app/views/dcim_assets.py",
 })
@@ -203,11 +166,13 @@ def test_ui_kit_wrappers_pose_testid_and_mark() -> None:
 
 # ── app code: raw ui.* calls ─────────────────────────────────────────────────
 
-def test_new_app_files_use_ui_kit() -> None:
+def test_all_app_files_use_ui_kit() -> None:
+    # Full migration done: LEGACY_RAW_CALL_FILES is empty, so EVERY app file
+    # must be clean — a single raw ui.<wrapped>( call fails here.
     bad = _offenders(_RAW_UI_CALL, _app_py_files(), LEGACY_RAW_CALL_FILES)
     assert not bad, (
-        'raw ui.<element>(...) calls are only allowed in LEGACY_RAW_CALL_FILES '
-        '— use ui_kit.<element>(..., testid=...) instead:\n  '
+        'raw ui.<element>(...) calls are forbidden in frontend/app — '
+        'use ui_kit.<element>(..., testid=...) instead:\n  '
         + '\n  '.join(bad))
 
 
@@ -215,10 +180,46 @@ def test_raw_ui_call_ratchet() -> None:
     total = sum(len(_RAW_UI_CALL.findall(content))
                 for _, content in _app_py_files())
     assert total <= MAX_RAW_UI_CALLS, (
-        f'{total} raw ui.* calls in frontend/app > ratchet {MAX_RAW_UI_CALLS}. '
-        'Do not add new ones: use ui_kit. If you migrated a file, lower '
-        'MAX_RAW_UI_CALLS by the occurrences you removed and drop the file '
-        'from LEGACY_RAW_CALL_FILES.')
+        f'{total} raw ui.* calls in frontend/app > ratchet {MAX_RAW_UI_CALLS} '
+        '(0 — full ui_kit migration done). Use ui_kit.<element>(...) for any '
+        'new widget.')
+
+
+_DIALOG_CALL = re.compile(r'\bui\.dialog\(')
+
+
+def test_no_raw_dialog_outside_components() -> None:
+    """Every popup goes through components/ (EditDialog, confirm_dialog, ...)
+    or ui_kit.dialog — a raw ui.dialog() in a view is a non-standard popup."""
+    bad = []
+    for rel, content in _app_py_files():
+        if rel.startswith('app/components/'):
+            continue
+        for lineno, line in enumerate(content.splitlines(), 1):
+            if _DIALOG_CALL.search(line):
+                bad.append(f'{rel}:{lineno}: {line.strip()[:100]}')
+                break
+    assert not bad, (
+        'raw ui.dialog() outside app/components/ — build the popup as a '
+        'template in components/ (or ui_kit.dialog for one-offs):\n  '
+        + '\n  '.join(bad))
+
+
+def test_components_must_use_ui_kit() -> None:
+    """3-layer model: components/ are built ON ui_kit, never on raw ui.* —
+    ui_kit is the single point of contact with NiceGUI (NiceGUI 4 migration)."""
+    comp = [(rel, content) for rel, content in _app_py_files()
+            if rel.startswith('app/components/')]
+    assert comp, 'no component files found?'
+    bad = _offenders(_RAW_UI_CALL, comp, frozenset())
+    assert not bad, (
+        'app/components/* must create widgets via ui_kit.* (type hints like '
+        '`-> ui.button` are fine — wrappers return real ui.* instances):\n  '
+        + '\n  '.join(bad))
+    assert not any(rel.startswith('app/components/')
+                   for rel in LEGACY_RAW_CALL_FILES), (
+        'a components file is back in LEGACY_RAW_CALL_FILES — components are '
+        'the reference layer, they must stay ui_kit-only')
 
 
 # ── app code: .q-* selectors (JS inline included) ────────────────────────────

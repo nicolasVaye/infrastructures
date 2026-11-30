@@ -489,11 +489,26 @@ _SIDEBAR_SPLITTER_JS = '''<script>
   var follower = 0;
 
   function get(name) { return document.querySelector(name); }
+  // The drawer carries data-testid=nav-drawer (header.py): select it and
+  // the page container WITHOUT any Quasar .q-* class literal, so this
+  // file can leave LEGACY_APP_Q_FILES (ui_kit conventions).
+  // header.py puts data-testid=nav-drawer on the drawer CONTENT div; the
+  // <aside> drawer itself is its closest('aside'), wrapped in a container
+  // div whose nextElementSibling is the page container.
+  function drawerEl() {
+    var c = get('[data-testid=nav-drawer]');
+    return c ? (c.closest('aside') || c) : null;
+  }
+  function pageContainer() {
+    var d = drawerEl();
+    var w = d ? d.parentElement : null;
+    return w ? w.nextElementSibling : null;
+  }
 
   function apply(w, persist) {
     currentW = w;
     var handle = get('.sidebar-collapse-handle');
-    var drawer = get('.q-drawer--left');
+    var drawer = drawerEl();
     if (handle) {
       // The handle itself is anchored to the drawer by CSS (absolute,
       // right: -5px): its position needs NO sync here — it follows the
@@ -505,7 +520,7 @@ _SIDEBAR_SPLITTER_JS = '''<script>
     // Quasar sizes the page container from the DRAWER MODEL width; our JS
     // resize diverges from it, so the padding must follow manually —
     // without this the sub-pages never gained/lost space on resize.
-    var container = get('.q-page-container');
+    var container = pageContainer();
     if (container) { container.style.paddingLeft = w + 'px'; }
     var wide = w >= WIDE;
     document.querySelectorAll('.sidebar-label').forEach(function (l) {
@@ -530,8 +545,8 @@ _SIDEBAR_SPLITTER_JS = '''<script>
   function followDrawer() {
     if (follower) { cancelAnimationFrame(follower); }
     function step() {
-      var drawer = get('.q-drawer--left');
-      var container = get('.q-page-container');
+      var drawer = drawerEl();
+      var container = pageContainer();
       if (!drawer) { follower = 0; return; }
       var w = Math.round(drawer.getBoundingClientRect().width);
       if (container) { container.style.paddingLeft = w + 'px'; }
@@ -550,7 +565,7 @@ _SIDEBAR_SPLITTER_JS = '''<script>
   // drawer hits the DOM. The handle needs nothing: CSS anchors it.
   var tries = 0;
   var initTimer = setInterval(function () {
-    var drawer = get('.q-drawer--left');
+    var drawer = drawerEl();
     if (drawer) {
       currentW = Math.round(drawer.getBoundingClientRect().width) || TOGGLE;
       document.body.classList.toggle('sidebar-wide', currentW >= WIDE);
@@ -564,7 +579,7 @@ _SIDEBAR_SPLITTER_JS = '''<script>
       if (typeof ResizeObserver !== 'undefined') {
         var ro = new ResizeObserver(function () {
           if (dragging || follower || !currentW) { return; }
-          var d = get('.q-drawer--left');
+          var d = drawerEl();
           if (!d) { return; }
           var w = Math.round(d.getBoundingClientRect().width);
           if (!w || w === currentW) { return; }
@@ -576,11 +591,29 @@ _SIDEBAR_SPLITTER_JS = '''<script>
           if (inStandardMode()) { apply(currentW, false); }
         });
         ro.observe(drawer);
+        // QLayout also re-asserts the page container's padding-left from the
+        // drawer MODEL width on layout updates that are neither window
+        // resizes nor drawer resizes — e.g. OPENING A QDIALOG (body gets
+        // q-body--prevent-scroll): drawer 56px + padding 240px = the page
+        // visibly "resizes" when a popup opens, and stays wrong after close.
+        // The drawer element itself keeps our inline width, so watching the
+        // drawer (ResizeObserver above) never fires — watch the container's
+        // inline style directly and re-assert our width.
+        var cont = pageContainer();
+        if (cont && typeof MutationObserver !== 'undefined') {
+          new MutationObserver(function () {
+            if (dragging || follower || !currentW) { return; }
+            if (!inStandardMode()) { return; }
+            if (cont.style.paddingLeft !== currentW + 'px') {
+              apply(currentW, false);
+            }
+          }).observe(cont, { attributes: true, attributeFilter: ['style'] });
+        }
       }
     } else if (++tries > 150) { clearInterval(initTimer); }
   }, 200);
 
-  // QLayout re-asserts .q-page-container's padding-left from the drawer's
+  // QLayout re-asserts the page container's padding-left from the drawer's
   // MODEL width on EVERY window resize (maximize included) — our inline
   // padding is overwritten while the drawer element keeps our inline width:
   // drawer 56 px + padding 240 px = the big empty gap between nav-bar and
@@ -607,7 +640,7 @@ _SIDEBAR_SPLITTER_JS = '''<script>
     dragging = true; moved = false;
     startX = x;
     startW = currentW || TOGGLE;  // never read a mid-animation rect here
-    var drawer = get('.q-drawer--left');
+    var drawer = drawerEl();
     if (drawer) { drawer.style.transition = 'none'; }
   }
 
@@ -621,7 +654,7 @@ _SIDEBAR_SPLITTER_JS = '''<script>
   function endDrag(x) {
     if (!dragging) { return; }
     dragging = false;
-    var drawer = get('.q-drawer--left');
+    var drawer = drawerEl();
     if (drawer) { drawer.style.transition = ''; }
     var w;
     if (moved) {

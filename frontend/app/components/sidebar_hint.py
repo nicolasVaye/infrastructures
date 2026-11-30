@@ -6,6 +6,8 @@ path. The hint is unused while the sidebar is expanded because the label shows.
 """
 
 from nicegui import ui
+
+import ui_kit
 from services import i18n
 
 
@@ -16,7 +18,7 @@ def sidebar_hint(text: str, *, translate: bool = True) -> ui.tooltip:
     on) or a literal string (``translate`` off). Returns the tooltip so the shell
     can toggle its visibility with the sidebar's collapsed state.
     """
-    tip = (ui.tooltip(i18n.t(text) if translate else text)
+    tip = (ui_kit.tooltip(i18n.t(text) if translate else text)
            .classes('tooltip sidebar-hint')
            .props('anchor="center right" self="center left" :offset="[16, 0]" '
                   'transition-show="jump-right" transition-hide="jump-left"'))

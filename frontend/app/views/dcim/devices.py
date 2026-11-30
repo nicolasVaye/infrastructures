@@ -10,6 +10,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -248,12 +250,12 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
         site_name = {s['id']: s['name'] for s in sites}
 
         with ui.row().classes('items-center gap-2 mb-2 flex-wrap'):
-            search = ui.input(t('dcim.search.hostname'),
+            search = ui_kit.input(t('dcim.search.hostname'),
                               value=state['search_device']) \
                 .props('dense outlined').classes('min-w-[200px]')
             search.on('change', lambda: (state.update(search_device=search.value),
                                         devices_table.refresh()))
-            status = ui.select(
+            status = ui_kit.select(
                 {None: t('dcim.all'),
                  **{s: s for s in
                     ('active', 'stock', 'maintenance', 'decommissioned')}},
@@ -261,7 +263,7 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                 .classes('min-w-[150px]')
             status.on_value_change(lambda e: (state.update(filter_status=e.value),
                                               devices_table.refresh()))
-            owner = ui.select(
+            owner = ui_kit.select(
                 {None: t('dcim.all'),
                  'operator': t('dcim.owner.operator'),
                  'tenant': t('dcim.owner.tenant')},
@@ -270,7 +272,7 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
             owner.on_value_change(lambda e: (state.update(filter_owner=e.value),
                                              devices_table.refresh()))
             if admin:
-                ui.button(t('dcim.device.add'), icon='add',
+                ui_kit.button(t('dcim.device.add'), icon='add',
                           on_click=lambda: _device_dialog(None)) \
                     .props('no-caps').classes('button button-primary')
 
@@ -371,7 +373,7 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
             blanks = [r for r in device_rows if r.get(f) is None]
             valued.sort(key=lambda r: r[f], reverse=desc)
             device_rows = valued + blanks
-        with ui.table(
+        with ui_kit.table(
             columns=columns,
             rows=device_rows, row_key='id',
         ).classes('w-full dcim-table') as table:

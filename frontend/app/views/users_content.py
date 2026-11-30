@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog, info_dialog
 from components.notifications import notify
 from components.pager import pager
@@ -195,7 +197,7 @@ def _users_tab(current_username: str) -> None:
         badge_cls, badge_icon, _label_key = _ROLE_BADGE.get(
             u['role'], _ROLE_BADGE[UserRole.USER.value])
         with ui.element('span').classes(badge_cls).style('gap: 4px;'):
-            ui.icon(badge_icon, size='0.9rem')
+            ui_kit.icon(badge_icon, size='0.9rem')
             ui.label(_role_label(u['role']))
 
     def _render_source_cell(uid: int) -> None:
@@ -205,11 +207,11 @@ def _users_tab(current_username: str) -> None:
         # "Local".
         if u['auth_provider'] == 'local':
             with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                ui.icon('person', size='0.9rem')
+                ui_kit.icon('person', size='0.9rem')
                 ui.label(t('users.source.local'))
         else:
             with ui.element('span').classes('badge badge-info').style('gap: 4px;'):
-                ui.icon('vpn_key', size='0.9rem')
+                ui_kit.icon('vpn_key', size='0.9rem')
                 ui.label(u['idp_name'] or t('users.source.idp'))
 
     def _render_online_cell(uid: int) -> None:
@@ -219,11 +221,11 @@ def _users_tab(current_username: str) -> None:
             ui.label('—').classes('text-xs text-muted')
         elif u['username'] in online:
             with ui.element('span').classes('badge badge-success').style('gap: 4px;'):
-                ui.icon('fiber_manual_record', size='0.6rem')
+                ui_kit.icon('fiber_manual_record', size='0.6rem')
                 ui.label(t('users.online'))
         else:
             with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                ui.icon('fiber_manual_record', size='0.6rem')
+                ui_kit.icon('fiber_manual_record', size='0.6rem')
                 ui.label(t('users.offline'))
 
     def _render_activity_cell(uid: int) -> None:
@@ -242,7 +244,7 @@ def _users_tab(current_username: str) -> None:
         is_self = u['username'] == current_username
         is_protected = u['username'] == _PROTECTED_USERNAME
         with ui.row().classes('items-center gap-1'):
-            reset_btn = ui.button(icon='lock_reset',
+            reset_btn = ui_kit.button(icon='lock_reset',
                                   on_click=lambda _, uid=u['id']: _reset(uid)) \
                 .props('flat dense round').tooltip(t('users.tip.reset'))
             # Federated accounts have no local password: the reset
@@ -251,18 +253,18 @@ def _users_tab(current_username: str) -> None:
                 reset_btn.disable()
                 reset_btn.tooltip(t('users.tip.reset_federated'))
 
-            role_btn = ui.button(
+            role_btn = ui_kit.button(
                 icon='swap_horiz', on_click=lambda _, uid=u['id']: _change_role(uid)
             ).props('flat dense round').tooltip(t('users.tip.switch_role'))
 
             active_icon = 'block' if u['is_active'] else 'check_circle'
-            active_btn = ui.button(
+            active_btn = ui_kit.button(
                 icon=active_icon, on_click=lambda _, uid=u['id']: _toggle_active(uid)
             ).props('flat dense round').tooltip(
                 t('users.tip.deactivate') if u['is_active'] else t('users.tip.activate')
             )
 
-            delete_btn = ui.button(
+            delete_btn = ui_kit.button(
                 icon='delete',
                 on_click=lambda _, uid=u['id'], name=u['username']: _delete(uid, name),
             ).props('flat dense round color=negative').tooltip(t('users.tip.delete'))
@@ -394,12 +396,12 @@ def _users_tab(current_username: str) -> None:
         if user is None:
             return
 
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-4'):
+        with ui_kit.dialog() as dialog, ui.column().classes('login-card gap-4'):
             ui.label(t('users.change_role_title').format(name=user.username)).classes('section-title')
             ui.label(t('users.change_role_hint')).classes('text-xs text-muted')
 
             ui.label(t('users.col.role')).classes('field-label')
-            new_role = ui.select(
+            new_role = ui_kit.select(
                 options={
                     UserRole.USER.value: _role_label(UserRole.USER.value),
                     UserRole.OPERATOR.value: _role_label(UserRole.OPERATOR.value),
@@ -429,8 +431,8 @@ def _users_tab(current_username: str) -> None:
                 _reload()
 
             with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.cancel'), on_click=dialog.close).classes('button button-secondary')
-                ui.button(t('common.save'), on_click=save).classes('button button-primary')
+                ui_kit.button(t('common.cancel'), on_click=dialog.close).classes('button button-secondary')
+                ui_kit.button(t('common.save'), on_click=save).classes('button button-primary')
 
         dialog.open()
 
@@ -504,7 +506,7 @@ def _users_tab(current_username: str) -> None:
             with ui.element('div').classes(
                 'w-full p-2').style('background: var(--faint); border-radius: 6px;'):
                 with ui.row().classes('items-center gap-2'):
-                    ui.icon('info', size='0.9rem').classes('text-muted')
+                    ui_kit.icon('info', size='0.9rem').classes('text-muted')
                     ui.label(t('users.initial_pw')).classes('text-xs text-muted')
 
         async def create() -> None:
@@ -536,7 +538,7 @@ def _users_tab(current_username: str) -> None:
         dlg.open()
 
     with ui.row().classes('w-full justify-end mb-3'):
-        ui.button(t('users.create'), icon='person_add', on_click=_open_create_dialog) \
+        ui_kit.button(t('users.create'), icon='person_add', on_click=_open_create_dialog) \
             .classes('button button-primary')
 
     # Static header; the rows live in their own container so a per-cell
@@ -610,10 +612,10 @@ def _roles_tab() -> None:
                         'flex:1;min-width:260px;padding:20px 22px;'):
                     with ui.row().classes('items-center gap-2 mb-3'):
                         with ui.element('span').classes(badge_cls).style('gap: 4px;'):
-                            ui.icon(badge_icon, size='0.9rem')
+                            ui_kit.icon(badge_icon, size='0.9rem')
                             ui.label(t(label_key))
                         if r['name'] == UserRole.ADMIN.value:
-                            ui.icon('shield').style('font-size:1rem;color:#f59e0b') \
+                            ui_kit.icon('shield').style('font-size:1rem;color:#f59e0b') \
                                 .tooltip(t('roles.tip.protected'))
 
                     # The three catalog roles carry I18N descriptions; the
@@ -629,7 +631,7 @@ def _roles_tab() -> None:
                     with ui.row().classes('items-center justify-between'):
                         ui.label(t('roles.users_with_role')).classes('text-xs text-muted')
                         with ui.row().classes('items-center gap-1'):
-                            ui.icon('group', size='0.9rem').classes('text-muted')
+                            ui_kit.icon('group', size='0.9rem').classes('text-muted')
                             ui.label(str(r.get('user_count', 0))).classes('font-semi')
 
     roles_grid()

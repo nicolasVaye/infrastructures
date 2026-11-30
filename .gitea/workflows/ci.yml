@@ -94,6 +94,14 @@ jobs:
         working-directory: frontend
         run: uv sync --extra dev
 
+      - name: UI conventions (ui_kit obligatoire, data-testid, aucun .q-* neuf)
+        id: ui-conventions
+        continue-on-error: true
+        working-directory: frontend
+        # Dedicated step so the verdict line names the rule explicitly;
+        # logic lives in app/tests/test_ui_conventions.py (single source).
+        run: uv run --extra dev pytest app/tests/test_ui_conventions.py -q
+
       - name: Ruff (backend + worker)
         id: ruff
         continue-on-error: true
@@ -128,7 +136,7 @@ jobs:
       - name: Verdict — fail the job if ANY step above failed
         if: always()
         run: |
-          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} install-frontend:${{ steps.install-frontend.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }} test-frontend:${{ steps.test-frontend.outcome }}"
+          outcomes="compile:${{ steps.compile.outcome }} i18n:${{ steps.i18n.outcome }} install-backend:${{ steps.install-backend.outcome }} install-worker:${{ steps.install-worker.outcome }} install-frontend:${{ steps.install-frontend.outcome }} ui-conventions:${{ steps.ui-conventions.outcome }} ruff:${{ steps.ruff.outcome }} test-backend:${{ steps.test-backend.outcome }} test-worker:${{ steps.test-worker.outcome }} test-frontend:${{ steps.test-frontend.outcome }}"
           echo "step outcomes: $outcomes"
           case "$outcomes" in
             *failure*|*cancelled*) echo "==> QUALITY GATE: FAILED"; exit 1 ;;

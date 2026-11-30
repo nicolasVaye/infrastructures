@@ -7,6 +7,8 @@ import logging
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.notifications import notify
 from components.dropzone import dropzone
 from components.password_form import PasswordChangeForm
@@ -127,7 +129,7 @@ def content() -> None:
                 with ui.column().classes('items-center gap-2 flex-shrink-0'):
                     avatar_view()
                     i18n.bind(
-                        ui.button(t('settings.remove_photo'), icon='delete', on_click=_remove_avatar)
+                        ui_kit.button(t('settings.remove_photo'), icon='delete', on_click=_remove_avatar)
                         .props('flat no-caps').classes('button button-ghost button-sm'),
                         'settings.remove_photo',
                     )
@@ -139,16 +141,16 @@ def content() -> None:
 
             with ui.element('div').classes('w-full'):
                 i18n.bind(ui.label(t('settings.username')).classes('field-label'), 'settings.username')
-                ui.input(value=user.username).props('outlined dense readonly').classes('w-full')
+                ui_kit.input(value=user.username).props('outlined dense readonly').classes('w-full')
 
             with ui.element('div').classes('w-full mt-4'):
                 i18n.bind(ui.label(t('settings.display_name')).classes('field-label'), 'settings.display_name')
-                display_name = ui.input(value=user.display_name or '') \
+                display_name = ui_kit.input(value=user.display_name or '') \
                     .props('outlined dense').classes('w-full')
 
             with ui.element('div').classes('w-full mt-4'):
                 i18n.bind(ui.label(t('settings.email')).classes('field-label'), 'settings.email')
-                email = ui.input(value=user.email or '') \
+                email = ui_kit.input(value=user.email or '') \
                     .props('outlined dense type=email').classes('w-full')
 
             # Dirty tracking: the save button is disabled until a field
@@ -222,14 +224,14 @@ def content() -> None:
 
             with ui.element('div').classes('card-footer justify-end gap-2'):
                 clear_btn = i18n.bind(
-                    ui.button(t('settings.clear_changes'), icon='restart_alt',
+                    ui_kit.button(t('settings.clear_changes'), icon='restart_alt',
                               on_click=_clear_changes)
                     .props('no-caps outline').classes('button button-ghost'),
                     'settings.clear_changes',
                 )
                 clear_btn.disable()
                 save_btn = i18n.bind(
-                    ui.button(t('settings.save'), icon='save', on_click=_save_profile)
+                    ui_kit.button(t('settings.save'), icon='save', on_click=_save_profile)
                     .props('no-caps').classes('button button-primary'),
                     'settings.save',
                 )
@@ -250,13 +252,13 @@ def content() -> None:
                 with ui.element('div').classes(
                     'w-full p-2').style('background: var(--faint); border-radius: 6px;'):
                     with ui.row().classes('items-center gap-2'):
-                        ui.icon('vpn_key', size='0.9rem').classes('text-muted')
+                        ui_kit.icon('vpn_key', size='0.9rem').classes('text-muted')
                         i18n.bind(ui.label(t('settings.federated_pw')).classes('text-sm'),
                                   'settings.federated_pw')
                     i18n.bind(ui.label(t('settings.federated_pw_desc')).classes(
                         'text-xs text-muted mt-1'), 'settings.federated_pw_desc')
                 # with ui.row().classes('w-full justify-end mt-2'):
-                #     i18n.bind(ui.button(t('settings.change_pw_provider'), icon='open_in_new',
+                #     i18n.bind(ui_kit.button(t('settings.change_pw_provider'), icon='open_in_new',
                 #               on_click=lambda: ui.navigate.to('/login'))
                 #               .props('no-caps outline').classes('button button-outline'),
                 #               'settings.change_pw_provider')
@@ -291,7 +293,7 @@ def content() -> None:
 
                 with ui.element('div').classes('card-footer justify-end'):
                     update_btn = i18n.bind(
-                        ui.button(t('settings.update_password'), icon='lock_reset',
+                        ui_kit.button(t('settings.update_password'), icon='lock_reset',
                                   on_click=_update_password)
                         .props('no-caps').classes('button button-primary'),
                         'settings.update_password',
@@ -319,7 +321,7 @@ def content() -> None:
                     enabled = bool(state and state.get('enabled'))
                     with ui.row().classes('items-center gap-2 mt-5'):
                         i18n.bind(ui.label(t('twofa.status')).classes('field-label'), 'twofa.status')
-                        # span.badge, NOT ui.badge(): QBadge adds bg-primary,
+                        # span.badge, NOT ui_kit.badge(): QBadge adds bg-primary,
                         # which wins the cascade over the design-system
                         # .badge-warning/.badge-success backgrounds (black
                         # fill instead of the colored pill).
@@ -443,11 +445,11 @@ def content() -> None:
 
                     with ui.element('div').classes('card-footer justify-end'):
                         if enabled:
-                            ui.button(t('twofa.disable'), icon='lock_open',
+                            ui_kit.button(t('twofa.disable'), icon='lock_open',
                                       on_click=_open_disable) \
                                 .props('no-caps').classes('button button-secondary')
                         else:
-                            ui.button(t('twofa.setup'), icon='phonelink_lock',
+                            ui_kit.button(t('twofa.setup'), icon='phonelink_lock',
                                       on_click=_open_setup) \
                                 .props('no-caps').classes('button button-primary')
 
@@ -466,7 +468,7 @@ def content() -> None:
 
             with ui.element('div').classes('w-full'):
                 i18n.bind(ui.label(t('language.label')).classes('field-label'), 'language.label')
-                ui.select(options=LANGUAGES, value=current_language(), on_change=_on_language) \
+                ui_kit.select(options=LANGUAGES, value=current_language(), on_change=_on_language) \
                     .props('outlined dense').classes('w-full').style('max-width: 320px;')
 
             def _on_theme(e) -> None:
@@ -486,7 +488,7 @@ def content() -> None:
 
             with ui.element('div').classes('w-full mt-4'):
                 i18n.bind(ui.label(t('settings.theme')).classes('field-label'), 'settings.theme')
-                ui.select(
+                ui_kit.select(
                     options={'light': t('settings.theme_light'), 'dark': t('settings.theme_dark')},
                     value=app.storage.user.get('theme', 'light'),
                     on_change=_on_theme,

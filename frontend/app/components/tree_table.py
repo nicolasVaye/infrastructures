@@ -35,6 +35,8 @@ from __future__ import annotations
 
 from nicegui import ui
 
+import ui_kit
+
 TREE_NAME_SLOT = '''
     <!-- v8.x: the WHOLE name cell is the drag source (not just the inner
          .row div) — grabbing the cell padding used to find no draggable
@@ -121,7 +123,7 @@ def tree_table(rows: list, columns: list, handlers: dict,
     # header cell overflowed by a few px -> a permanent horizontal
     # scrollbar on .q-table__middle at ANY card width.
     columns = [{**c, 'sortable': c.get('sortable', False)} for c in columns]
-    tbl = ui.table(columns=columns, rows=rows, row_key='uid',
+    tbl = ui_kit.table(columns=columns, rows=rows, row_key='uid',
                    pagination=0).classes(css_classes)
     tbl.add_slot('body-cell-name', TREE_NAME_SLOT)
     if any(c.get('name') == 'info' for c in columns):

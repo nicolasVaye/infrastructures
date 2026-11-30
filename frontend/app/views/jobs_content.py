@@ -11,6 +11,8 @@ import json
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog, info_dialog
 from components.notifications import notify
 from core.database import get_session
@@ -105,7 +107,7 @@ def content() -> None:
                                                    if selected['status'] == s
                                                    else selected.update(status=s), board.refresh())):
                     with ui.row().classes('items-center gap-2 mb-1'):
-                        ui.icon(icon).style(f'font-size:1rem;color:{color}')
+                        ui_kit.icon(icon).style(f'font-size:1rem;color:{color}')
                         ui.label(t(_COL_TITLE[status][0])).classes('label-text')
                     ui.label(str(cnt)).classes(f'text-2xl font-bold {text_cls}')
                     ui.label(t('jobs.pct').format(pct=pct)).classes('text-xs text-muted mt-1')
@@ -113,15 +115,15 @@ def content() -> None:
         # -- Filter banner --------------------------------------------------
         if selected['status'] is not None:
             with ui.row().classes('w-full items-center gap-2 mb-2'):
-                ui.icon('filter_alt', size='1rem').classes('text-info')
+                ui_kit.icon('filter_alt', size='1rem').classes('text-info')
                 ui.label(t('jobs.filtered_on').format(status=selected['status'])).classes('text-sm')
-                ui.button(icon='clear', on_click=lambda: (selected.update(status=None),
+                ui_kit.button(icon='clear', on_click=lambda: (selected.update(status=None),
                                                           board.refresh())
                           ).props('flat dense round').tooltip(t('jobs.clear_filter'))
 
         # -- Kanban columns -------------------------------------------------
         visible = [selected['status']] if selected['status'] else _COL_ORDER
-        with ui.row().classes('gap-4 items-start w-full').style('overflow-x: auto;'):
+        with ui.row().classes('gap-4 items-start w-full no-wrap').style('overflow-x: auto;'):
             for status in visible:
                 badge_cls, text_cls, col_icon, col_color = _COL_STYLE[status]
                 column_jobs = by_status[status]
@@ -133,24 +135,29 @@ def content() -> None:
                     with ui.row().classes('items-center justify-between mb-4').style(
                             f'padding-bottom:12px;border-bottom:2px solid {col_color}'):
                         with ui.row().classes('items-center gap-2'):
-                            ui.icon(col_icon).style(f'font-size:1.1rem;color:{col_color}')
+                            ui_kit.icon(col_icon).style(f'font-size:1.1rem;color:{col_color}')
                             ui.label(t(_COL_TITLE[status][0])).classes('font-semi text-base')
                         ui.label(str(len(column_jobs))).classes(f'badge {badge_cls}')
 
                     # Job cards
-                    with ui.column().classes('gap-3 w-full'):
+                    with ui.column().classes('gap-3 w-full min-w-0'):
                         if not column_jobs:
                             ui.label(t(_COL_TITLE[status][1])).classes(
                                 'text-xs text-faint text-center py-6')
 
                         for j in column_jobs:
-                            with ui.element('div').classes('card').style('padding:16px 18px'):
+                            # w-full + overflow-hidden: NiceGUI columns use
+                            # align-items:flow-start, so a card would otherwise
+                            # size to its max-content (a nowrap truncated label
+                            # = full text width) and overflow its kanban column.
+                            with ui.element('div').classes('card w-full overflow-hidden') \
+                                    .style('padding:16px 18px; min-width: 0;'):
                                 # Card top: ID + priority
                                 with ui.row().classes('items-center justify-between mb-2'):
                                     ui.label(f"#{j['id']}").classes('font-semi text-sm')
                                     with ui.row().classes('items-center gap-1') as _prio:
                                         _prio.tooltip(t('jobs.priority_hint').format(p=j['priority']))
-                                        ui.icon('low_priority').style(
+                                        ui_kit.icon('low_priority').style(
                                             'font-size:12px;color:var(--faint-fg)') \
                                             .tooltip(t('jobs.priority_hint').format(p=j['priority']))
                                         ui.label(f"p{j['priority']}").classes('text-xs text-faint') \
@@ -158,7 +165,7 @@ def content() -> None:
 
                                 # Job type
                                 with ui.row().classes('items-center gap-2 mb-1'):
-                                    ui.icon(_TYPE_ICONS.get(j['job_type'], 'task_alt'),
+                                    ui_kit.icon(_TYPE_ICONS.get(j['job_type'], 'task_alt'),
                                             size='0.9rem').classes('text-muted')
                                     ui.label(_type_name(j['job_type'])).classes('text-sm font-medium')
 
@@ -181,11 +188,11 @@ def content() -> None:
                                 # Chips: created by + timestamps
                                 with ui.row().classes('gap-2 flex-wrap mb-3'):
                                     with ui.element('span').classes('chip'):
-                                        ui.icon('person').style('font-size:11px;margin-right:3px')
+                                        ui_kit.icon('person').style('font-size:11px;margin-right:3px')
                                         ui.label(j.get('created_by') or '—')
                                     if j.get('finished_at'):
                                         with ui.element('span').classes('chip'):
-                                            ui.icon('schedule').style(
+                                            ui_kit.icon('schedule').style(
                                                 'font-size:11px;margin-right:3px')
                                             ui.label(str(j['finished_at'])[:19])
 
@@ -195,11 +202,11 @@ def content() -> None:
                                     ui.label(str(j.get('params') or '{}')[:40]).classes(
                                         'text-xs text-faint font-mono truncate')
                                     with ui.row().classes('items-center gap-0'):
-                                        ui.button(icon='info', on_click=lambda _, job=j:
+                                        ui_kit.button(icon='info', on_click=lambda _, job=j:
                                                   _show_details(job)) \
                                             .props('flat dense round').tooltip(t('jobs.details'))
                                         if j.get('has_log'):
-                                            ui.button(icon='receipt_long',
+                                            ui_kit.button(icon='receipt_long',
                                                       on_click=lambda _, job=j: _show_log(job)) \
                                                 .props('flat dense round').tooltip(t('jobs.log_tip'))
 
@@ -224,13 +231,13 @@ def content() -> None:
                                                 notify(t('jobs.cancelled_msg').format(id=job_id), type='warning')
                                                 board.refresh()
 
-                                            ui.button(t('jobs.cancel'), color='white', on_click=_cancel) \
+                                            ui_kit.button(t('jobs.cancel'), color='white', on_click=_cancel) \
                                                 .props('flat no-caps') \
                                                 .classes('button button-outline button-sm')
 
         if not jobs:
             with ui.column().classes('card w-full items-center gap-2 p-8 mt-2'):
-                ui.icon('inbox', size='2rem').classes('text-muted')
+                ui_kit.icon('inbox', size='2rem').classes('text-muted')
                 ui.label(t('jobs.empty')).classes('text-muted')
 
     def _show_log(job: dict) -> None:
@@ -244,10 +251,10 @@ def content() -> None:
                 return
             notify(str(getattr(exc, 'detail', exc)), type='negative')
             return
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+        with ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                 .style('min-width: 560px; max-width: 900px; max-height: 80vh;'):
             with ui.row().classes('items-center gap-2'):
-                ui.icon('receipt_long', size='1.1rem').classes('text-muted')
+                ui_kit.icon('receipt_long', size='1.1rem').classes('text-muted')
                 ui.label(f"#{job['id']} — {t('jobs.log_title')}").classes('section-title')
                 if data.get('truncated'):
                     with ui.element('span').classes('badge badge-warning'):
@@ -257,16 +264,16 @@ def content() -> None:
                     'white-space:pre-wrap;">'
                     + html.escape(data.get('log') or '') + '</pre>')
             with ui.row().classes('w-full justify-end'):
-                ui.button(t('common.close'), on_click=dialog.close) \
+                ui_kit.button(t('common.close'), on_click=dialog.close) \
                     .classes('button button-secondary')
         dialog.open()
 
     def _show_details(job: dict) -> None:
         """Everything about one job: what it does, its params and result."""
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+        with ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                 .style('min-width: 480px; max-width: 640px;'):
             with ui.row().classes('items-center gap-2'):
-                ui.icon(_TYPE_ICONS.get(job['job_type'], 'task_alt'), size='1.1rem') \
+                ui_kit.icon(_TYPE_ICONS.get(job['job_type'], 'task_alt'), size='1.1rem') \
                     .classes('text-muted')
                 ui.label(f"#{job['id']} — {_type_name(job['job_type'])}").classes('section-title')
 
@@ -303,7 +310,7 @@ def content() -> None:
                 ui.label(job['error']).classes('text-xs text-negative')
 
             with ui.row().classes('w-full justify-end'):
-                ui.button(t('common.close'), on_click=dialog.close).classes('button button-secondary')
+                ui_kit.button(t('common.close'), on_click=dialog.close).classes('button button-secondary')
         dialog.open()
 
     # -- Schedules (admin): what runs periodically, editable -------------------
@@ -322,7 +329,7 @@ def content() -> None:
             with ui.row().classes('w-full items-center justify-between px-4 py-3') \
                     .style('border-bottom: 1px solid var(--border);'):
                 with ui.row().classes('items-center gap-2'):
-                    ui.icon('schedule_send', size='1rem').classes('text-muted')
+                    ui_kit.icon('schedule_send', size='1rem').classes('text-muted')
                     ui.label(t('jobs.schedules_title')).classes('card-title')
                 ui.label(t('jobs.schedules_desc')).classes('text-xs text-muted')
 
@@ -331,14 +338,14 @@ def content() -> None:
                         .style('border-bottom: 1px solid var(--border);'):
                     with ui.column().classes('flex-1 gap-0 min-w-0'):
                         with ui.row().classes('items-center gap-2'):
-                            ui.icon(_TYPE_ICONS.get(sc['job_type'], 'task_alt'),
+                            ui_kit.icon(_TYPE_ICONS.get(sc['job_type'], 'task_alt'),
                                     size='0.9rem').classes('text-muted')
                             ui.label(_type_name(sc['job_type'])).classes('text-sm font-medium truncate')
                             desc_key = _TYPE_DESC.get(sc['job_type'], (None, None))[0]
                             if desc_key:
                                 ui.label(t(desc_key)).classes('text-xs text-muted truncate')
                     with ui.element('span').classes('chip font-mono'):
-                        ui.icon('schedule').style('font-size:11px;margin-right:3px')
+                        ui_kit.icon('schedule').style('font-size:11px;margin-right:3px')
                         ui.label(sc['cron'])
                     with ui.element('span').classes(
                         'badge ' + ('badge-success' if sc['enabled'] else 'badge-default')):
@@ -371,13 +378,13 @@ def content() -> None:
                         board.refresh()
 
                     def _edit_schedule(sc_: dict = sc) -> None:
-                        with ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+                        with ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                                 .style('min-width: 420px;'):
                             ui.label(t('jobs.edit_schedule').format(id=sc_['id'])) \
                                 .classes('section-title')
 
                             ui.label(t('jobs.cron_label')).classes('field-label')
-                            cron = ui.input(value=sc_['cron'], placeholder='0 3 * * *') \
+                            cron = ui_kit.input(value=sc_['cron'], placeholder='0 3 * * *') \
                                 .classes('w-full').style('font-family: monospace;')
                             ui.label(t('jobs.cron_hint')).classes('text-xs text-muted')
 
@@ -387,7 +394,7 @@ def content() -> None:
                                 value=_json.dumps(sc_.get('params') or {}, indent=2),
                             ).classes('w-full').style('font-family: monospace;')
 
-                            enabled = ui.switch(t('jobs.enabled'), value=sc_['enabled'])
+                            enabled = ui_kit.switch(t('jobs.enabled'), value=sc_['enabled'])
 
                             async def save() -> None:
                                 changes: dict = {}
@@ -420,9 +427,9 @@ def content() -> None:
                                 schedules_panel.refresh()
 
                             with ui.row().classes('w-full justify-end gap-2'):
-                                ui.button(t('common.cancel'), on_click=dialog.close) \
+                                ui_kit.button(t('common.cancel'), on_click=dialog.close) \
                                     .classes('button button-secondary')
-                                ui.button(t('common.save'), on_click=save) \
+                                ui_kit.button(t('common.save'), on_click=save) \
                                     .classes('button button-primary')
                         dialog.open()
 
@@ -445,16 +452,16 @@ def content() -> None:
                         schedules_panel.refresh()
 
                     with ui.row().classes('items-center gap-1'):
-                        ui.button(icon=sc['enabled'] and 'pause' or 'play_arrow',
+                        ui_kit.button(icon=sc['enabled'] and 'pause' or 'play_arrow',
                                   on_click=lambda _, s=sc: _patch(s,
                                       enabled=not s['enabled'])) \
                             .props('flat dense round').tooltip(
                                 t('jobs.tip.disable') if sc['enabled'] else t('jobs.tip.enable'))
-                        ui.button(icon='bolt', on_click=lambda _, s=sc: _run_now(s)) \
+                        ui_kit.button(icon='bolt', on_click=lambda _, s=sc: _run_now(s)) \
                             .props('flat dense round').tooltip(t('jobs.run_now'))
-                        ui.button(icon='edit', on_click=lambda _, s=sc: _edit_schedule(s)) \
+                        ui_kit.button(icon='edit', on_click=lambda _, s=sc: _edit_schedule(s)) \
                             .props('flat dense round').tooltip(t('jobs.tip.edit'))
-                        ui.button(icon='delete', on_click=lambda _, s=sc: _delete_schedule(s)) \
+                        ui_kit.button(icon='delete', on_click=lambda _, s=sc: _delete_schedule(s)) \
                             .props('flat dense round color=negative') \
                             .tooltip(t('jobs.tip.delete'))
 
@@ -466,11 +473,11 @@ def content() -> None:
         """Modal form: job type, JSON params, priority — same style as the
         users 'create user' dialog. Lives OUTSIDE any refreshable, so a board
         refresh can never destroy it."""
-        with ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+        with ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                 .style('min-width: 480px; max-width: 640px;'):
             ui.label(t('jobs.submit_new')).classes('section-title')
 
-            type_select = ui.select(
+            type_select = ui_kit.select(
                 {jt: _type_name(jt) for jt in _TYPE_LABEL},
                 value='demo.sleep', label=t('jobsubmit.job_type'),
             ).classes('w-full')
@@ -515,14 +522,14 @@ def content() -> None:
                 _guarded_refresh()
 
             with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.cancel'), color='white', on_click=dialog.close) \
+                ui_kit.button(t('common.cancel'), color='white', on_click=dialog.close) \
                     .classes('button button-secondary')
-                ui.button(t('jobsubmit.submit'), icon='play_arrow', on_click=_submit) \
+                ui_kit.button(t('jobsubmit.submit'), icon='play_arrow', on_click=_submit) \
                     .classes('button button-primary')
         dialog.open()
 
     with ui.row().classes('w-full justify-end'):
-        ui.button(t('jobs.submit_new'), icon='add',
+        ui_kit.button(t('jobs.submit_new'), icon='add',
                   on_click=_open_submit_dialog).classes('button button-primary')
 
     schedules_panel()

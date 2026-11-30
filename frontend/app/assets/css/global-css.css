@@ -99,6 +99,15 @@ body { font-size: var(--app-font-size) !important; }
 .text-danger  { color: var(--danger) !important; }
 .text-info    { color: var(--info) !important; }
 
+/* One-line ellipsis — used by table cells and kanban cards (Quasar only
+   ships .ellipsis; without this rule `.truncate` is a dead class and long
+   unbreakable tokens (URLs, dict dumps) push cards out of their column). */
+.truncate {
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+
 .page-title {
   font-size: var(--text-2xl) !important;
   font-weight: var(--font-semi) !important;

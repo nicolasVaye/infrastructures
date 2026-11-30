@@ -10,6 +10,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -80,7 +82,7 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
                          t('dcim.model.clone_desc').format(
                              name=m['model_name']))
         with dlg.field(t('dcim.col.model')):
-            name = ui.input(value=f"{m['model_name']} (2)") \
+            name = ui_kit.input(value=f"{m['model_name']} (2)") \
                 .props('outlined dense').classes('w-full')
         dlg.require(name)
 
@@ -137,7 +139,7 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
         feeds = dlg.number(t('dcim.col.feeds'),
                            m.get('power_feeds') if m else None)
         with dlg.field(t('dcim.col.lock')):
-            lock = ui.switch(value=bool(m.get('door_lock')) if m else False) \
+            lock = ui_kit.switch(value=bool(m.get('door_lock')) if m else False) \
                 .props('dense')
 
         def _save():
@@ -229,7 +231,7 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
         the picker below pins a specific library image (or a category one
         like 'Generic switch') when the auto-match misses."""
         lib_kind = 'rack' if entity_type == 'rack_model' else 'device'
-        with _dialog_scope(), ui.dialog() as dialog, ui.column().classes('login-card gap-3') \
+        with _dialog_scope(), ui_kit.dialog() as dialog, ui.column().classes('login-card gap-3') \
                 .style('min-width:640px;max-width:820px'):
             ui.label(t('dcim.photos.title').format(name=m['model_name'])) \
                 .classes('section-title')
@@ -260,7 +262,7 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
                                         if _call('delete', f'/dcim/attachments/{aid}'):
                                             photos.refresh()
                                 if admin:
-                                    ui.button(icon='delete', color='negative',
+                                    ui_kit.button(icon='delete', color='negative',
                                               on_click=_rm) \
                                         .props('flat dense round')
                             else:
@@ -364,19 +366,19 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
                                        'text-overflow:ellipsis')
                             if admin:
                                 with ui.row().classes('gap-1'):
-                                    ui.button(icon='flip_to_front',
+                                    ui_kit.button(icon='flip_to_front',
                                               on_click=lambda _e=entry:
                                               _use_lib(_e, 'front')) \
                                         .props('flat dense round') \
                                         .tooltip(t('dcim.photos.use_front'))
-                                    ui.button(icon='flip_to_back',
+                                    ui_kit.button(icon='flip_to_back',
                                               on_click=lambda _e=entry:
                                               _use_lib(_e, 'rear')) \
                                         .props('flat dense round') \
                                         .tooltip(t('dcim.photos.use_rear'))
 
             with ui.row().classes('justify-end'):
-                ui.button(t('common.close'), on_click=dialog.close) \
+                ui_kit.button(t('common.close'), on_click=dialog.close) \
                     .props('no-caps').classes('button button-secondary')
             dialog.open()
 
@@ -402,13 +404,13 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
         ui.label(t('dcim.models.rack')).classes('font-semi text-base mt-1')
         if admin:
             with ui.row().classes('justify-end mb-1'):
-                ui.button(t('dcim.model.add_rack'), icon='add',
+                ui_kit.button(t('dcim.model.add_rack'), icon='add',
                           on_click=lambda: _rack_model_dialog(None)) \
                     .props('no-caps dense').classes('button button-primary')
         rack_rows = [dict(m, lock=t('common.yes') if m.get('door_lock') else t('common.no'),
                           actions=photo_actions + admin_actions)
                      for m in cache['rack_models'] or []]
-        with ui.table(
+        with ui_kit.table(
             columns=[
                 {'name': 'brand', 'label': t('dcim.col.brand'), 'field': 'brand', 'align': 'left'},
                 {'name': 'model', 'label': t('dcim.col.model'), 'field': 'model_name', 'align': 'left'},
@@ -431,13 +433,13 @@ def models_tab(_dialog_scope, admin, cache, refreshers) -> None:
         ui.label(t('dcim.models.device')).classes('font-semi text-base mt-2')
         if admin:
             with ui.row().classes('justify-end mb-1'):
-                ui.button(t('dcim.model.add_device'), icon='add',
+                ui_kit.button(t('dcim.model.add_device'), icon='add',
                           on_click=lambda: _device_model_dialog(None)) \
                     .props('no-caps dense').classes('button button-primary')
         device_rows = [dict(m, category=t(_CATEGORIES.get(m['category'], ('dcim.cat.other',))[0]),
                              actions=photo_actions + admin_actions)
                        for m in cache['device_models'] or []]
-        with ui.table(
+        with ui_kit.table(
             columns=[
                 {'name': 'category', 'label': t('dcim.col.category'), 'field': 'category', 'align': 'left'},
                 {'name': 'brand', 'label': t('dcim.col.brand'), 'field': 'brand', 'align': 'left'},

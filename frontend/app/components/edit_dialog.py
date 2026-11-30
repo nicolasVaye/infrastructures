@@ -16,7 +16,7 @@ Usage:
     def _edit_thing(thing: dict | None) -> None:
         dlg = EditDialog(t('dcim.site.edit') if thing else t('dcim.site.add'))
         with dlg.field(t('dcim.col.name')):
-            name = ui.input(value=thing['name'] if thing else '') \\
+            name = ui_kit.input(value=thing['name'] if thing else '') \\
                 .props('outlined dense').classes('w-full')
         ...
         def _save():
@@ -30,6 +30,8 @@ from __future__ import annotations
 from contextlib import contextmanager
 
 from nicegui import ui
+
+import ui_kit
 
 from services.i18n import t
 
@@ -53,9 +55,10 @@ class EditDialog:
         self._required: list = []  # (control, red error label) — see require()
         self._field_column = None   # last field()'s column — see field()
         self._save_btn = None
+        self._focus_el = None       # control focused on open() — see focus_on_open()
         anchor = app.storage.client.get('dialog_anchor')
         with (anchor if anchor is not None else contextlib.nullcontext()):
-            self._dialog = ui.dialog()
+            self._dialog = ui_kit.dialog()
             with self._dialog, ui.column().classes(
                     'card w-full gap-4 p-6').style(width):
                 with ui.column().classes('gap-1'):
@@ -131,7 +134,7 @@ class EditDialog:
              props: str = 'outlined dense', placeholder: str | None = None,
              required: bool = False):
         with self.field(label, hint=hint):
-            control = ui.input(value=value, placeholder=placeholder) \
+            control = ui_kit.input(value=value, placeholder=placeholder) \
                 .props(props).classes('w-full')
         if required:
             self.require(control)
@@ -140,6 +143,14 @@ class EditDialog:
     def number(self, label: str, value=None, hint: str | None = None,
                min=None, max=None, step=None,
                props: str = 'outlined dense', required: bool = False):
+        # Table rows often carry a DISPLAY placeholder ('—') in place of a
+        # missing value; ui.number(value='—') raises ValueError (int('—')).
+        # Coerce anything non-numeric to None — a placeholder is never a number.
+        if value is not None and not isinstance(value, (int, float)):
+            try:
+                value = float(value)
+            except (TypeError, ValueError):
+                value = None
         with self.field(label, hint=hint):
             control = ui.number(value=value, min=min, max=max,
                                step=step).props(props).classes('w-full')
@@ -152,7 +163,7 @@ class EditDialog:
                required: bool = False):
         with self.field(label, hint=hint):
             kwargs = {} if value is ... else {'value': value}
-            control = ui.select(options=options,
+            control = ui_kit.select(options=options,
                                 **kwargs).props(props).classes('w-full')
         if required:
             self.require(control)
@@ -196,7 +207,7 @@ class EditDialog:
             with ui.row().classes('w-full justify-end gap-2'):
                 for render in extra_buttons or []:
                     render()
-                ui.button(t('common.cancel'), on_click=self.close) \
+                ui_kit.button(t('common.cancel'), on_click=self.close) \
                     .props('no-caps').classes('button button-outline')
                 def _validated_save():
                     # Required fields first: red labels + NO API call —
@@ -209,15 +220,28 @@ class EditDialog:
                     # coroutine — "never awaited", the click does nothing.
                     return on_save()
 
-                save = ui.button(save_label or t('common.save'),
+                save = ui_kit.button(save_label or t('common.save'),
                                  on_click=_validated_save) \
                     .props('no-caps').classes('button button-primary')
         self._save_btn = save
         self._sync_save()
         return save
 
+    def focus_on_open(self, control) -> None:
+        """Focus ``control`` every time the dialog opens.
+
+        QDialog renders its content lazily on open, so the native
+        ``autofocus`` attribute never fires for dynamically shown dialogs —
+        the focus must be applied AFTER open() via ``run_method('focus')``
+        (slightly delayed to get past the open animation).
+        """
+        self._focus_el = control
+
     def open(self) -> None:
         self._dialog.open()
+        if self._focus_el is not None:
+            el = self._focus_el
+            ui.timer(0.05, lambda: el.run_method('focus'), once=True)
 
     def close(self) -> None:
         self._dialog.close()

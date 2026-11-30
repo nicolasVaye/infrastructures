@@ -18,6 +18,8 @@ from pathlib import Path
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
@@ -429,7 +431,7 @@ async def mark_address_mismatch(field, room: dict) -> None:
             # q-field root label does not carry that id attribute, so
             # the target selector would match nothing.
             with field:
-                ui.tooltip(t('dcim.room.address_mismatch'))
+                ui_kit.tooltip(t('dcim.room.address_mismatch'))
             field.update()
     except Exception:  # noqa: BLE001 — panel already closed / offline
         pass
@@ -504,7 +506,7 @@ def _stocks_section(cache: dict, room: dict, admin: bool,
         with ui.row().classes('w-full items-center justify-between'):
             ui.label(t('dcim.stock.title')).classes('text-xs text-muted')
             if admin:
-                ui.button(icon='add', on_click=_add_stock) \
+                ui_kit.button(icon='add', on_click=_add_stock) \
                     .props('flat dense round size=sm color=primary') \
                     .tooltip(t('dcim.stock.add'))
         if not stocks:
@@ -519,7 +521,7 @@ def _stocks_section(cache: dict, room: dict, admin: bool,
                         n=s.get('device_count', 0))) \
                         .classes('text-xs text-muted')
                     if admin:
-                        ui.button(icon='delete',
+                        ui_kit.button(icon='delete',
                                   on_click=lambda _s=s: _delete_stock(_s)) \
                             .props('flat dense round size=sm color=negative') \
                             .tooltip(t('dcim.delete'))

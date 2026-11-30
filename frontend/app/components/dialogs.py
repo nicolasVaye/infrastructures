@@ -11,6 +11,9 @@ Usage:
 
 from nicegui import ui
 
+import ui_kit
+from components.buttons import btn
+
 
 async def confirm_dialog(
     message: str,
@@ -22,17 +25,16 @@ async def confirm_dialog(
     danger: bool = False,
 ) -> bool:
     """Show a Yes/Cancel modal and return True when the user confirms."""
-    with ui.dialog() as dialog, ui.card().classes('dialog-card'):
+    with ui_kit.dialog() as dialog, ui_kit.card().classes('dialog-card'):
         with ui.row().classes('items-center gap-3 mb-1 no-wrap'):
-            ui.icon(icon).classes('text-danger' if danger else 'text-info').style('font-size: 1.6rem;')
+            ui_kit.icon(icon).classes('text-danger' if danger else 'text-info').style('font-size: 1.6rem;')
             ui.label(title).classes('dialog-title').style('margin-bottom: 0 !important;')
         ui.label(message).classes('dialog-body')
         with ui.element('div').classes('dialog-footer'):
-            ui.button(cancel_text, on_click=lambda: dialog.submit(False), color='white') \
-                .props('flat no-caps').classes('button button-secondary button-sm')
-            ui.button(confirm_text, on_click=lambda: dialog.submit(True), color='white') \
-                .props('flat no-caps') \
-                .classes(f'button button-sm {"button-danger" if danger else "button-primary"}')
+            btn(cancel_text, variant='secondary', size='sm', flat=True, color='white',
+                on_click=lambda: dialog.submit(False))
+            btn(confirm_text, variant='danger' if danger else 'primary', size='sm',
+                flat=True, color='white', on_click=lambda: dialog.submit(True))
     return bool(await dialog)
 
 
@@ -45,12 +47,12 @@ async def info_dialog(
     danger: bool = False,
 ) -> None:
     """Show an informational modal with a single acknowledge button."""
-    with ui.dialog() as dialog, ui.card().classes('dialog-card'):
+    with ui_kit.dialog() as dialog, ui_kit.card().classes('dialog-card'):
         with ui.row().classes('items-center gap-3 mb-1 no-wrap'):
-            ui.icon(icon).classes('text-danger' if danger else 'text-info').style('font-size: 1.6rem;')
+            ui_kit.icon(icon).classes('text-danger' if danger else 'text-info').style('font-size: 1.6rem;')
             ui.label(title).classes('dialog-title').style('margin-bottom: 0 !important;')
         ui.label(message).classes('dialog-body')
         with ui.element('div').classes('dialog-footer'):
-            ui.button(ok_text, on_click=lambda: dialog.submit(True), color='white') \
-                .props('flat no-caps').classes('button button-primary button-sm')
+            btn(ok_text, variant='primary', size='sm', flat=True, color='white',
+                on_click=lambda: dialog.submit(True))
     await dialog

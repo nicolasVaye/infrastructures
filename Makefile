@@ -150,15 +150,16 @@ import-devicetypes:  ## Import the NetBox devicetype-library (models + images) i
 # `check` runs EVERY gate (no early stop on the first failure) and exits
 # non-zero at the end if any of them failed — same contract as the CI
 # workflows (each step continue-on-error + a final verdict step).
-check:  ## CI gate (compileall + i18n + ruff + pytest backend + pytest worker + pytest frontend) — ALL gates run, fails at the end if any failed
-	@echo "==> CI gate (compileall + i18n + ruff + pytest backend + worker + frontend)"
+check:  ## CI gate (compileall + i18n + ui-conventions + ruff + pytest backend + worker + frontend) — ALL gates run, fails at the end if any failed
+	@echo "==> CI gate (compileall + i18n + ui-conventions + ruff + pytest backend + worker + frontend)"
 	@rc=0; \
 	$(PY) -m compileall -q backend/app frontend/app frontend/conftest.py shared/src worker/app || { echo "!!! compileall FAILED"; rc=1; }; \
 	$(PY) scripts/check_i18n.py || { echo "!!! i18n FAILED"; rc=1; }; \
 	uvx ruff@0.17.3 check backend worker || { echo "!!! ruff FAILED"; rc=1; }; \
 	(cd backend && uv sync --extra dev --quiet && uv run --extra dev pytest -q) || { echo "!!! backend pytest FAILED"; rc=1; }; \
 	(cd worker && uv sync --extra dev --quiet && uv run --extra dev pytest -q) || { echo "!!! worker pytest FAILED"; rc=1; }; \
-	(cd frontend && uv sync --extra dev --quiet && uv run --extra dev pytest -q) || { echo "!!! frontend pytest FAILED"; rc=1; }; \
+	(cd frontend && uv sync --extra dev --quiet && uv run --extra dev pytest app/tests/test_ui_conventions.py -q) || { echo "!!! ui-conventions FAILED"; rc=1; }; \
+	(cd frontend && uv run --extra dev pytest -q) || { echo "!!! frontend pytest FAILED"; rc=1; }; \
 	if [ $$rc -ne 0 ]; then echo "==> CI GATE: FAILED (see above)"; exit 1; fi; \
 	echo "==> CI GATE: PASSED"
 

@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 from nicegui import ui
+
+import ui_kit
 from services.i18n import t
 
 # Parse Tabler icons from icons.css at module load
@@ -263,7 +265,7 @@ def content() -> None:
             ui.label(t('icons.how_to')).classes('font-semi text-sm')
             ui.label(
                 'Tabler: ui.html(\'<i class="ti ti-{name}"></i>\')')
-            ui.label(    'Material: ui.icon(\'{name}\')    ')
+            ui.label(    'Material: ui_kit.icon(\'{name}\')    ')
             ui.label(    t('icons.click_copy')).classes('text-sm')
 
     # State
@@ -271,12 +273,12 @@ def content() -> None:
 
     # Toolbar: tabs + search + count
     with ui.row().classes('w-full items-center gap-3 flex-wrap mb-3'):
-        with ui.tabs(value='tabler').classes('tabs-bar').props('dense') as tabs:
-            ui.tab('tabler',   label=t('icons.tab_tabler'))
-            ui.tab('material', label=t('icons.tab_material'))
+        with ui_kit.tabs(value='tabler').classes('tabs-bar').props('dense') as tabs:
+            ui_kit.tab('tabler',   label=t('icons.tab_tabler'))
+            ui_kit.tab('material', label=t('icons.tab_material'))
 
         search = (
-            ui.input(placeholder=t('icons.search'))
+            ui_kit.input(placeholder=t('icons.search'))
             .props('outlined rounded clearable dense')
             .classes('flex-1')
             .style('max-width:380px; min-width:200px')

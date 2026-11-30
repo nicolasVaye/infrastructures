@@ -1,6 +1,8 @@
 """Packings page — Kanban board (Pending → In Progress → Packed) with pipeline summary."""
 
 from nicegui import ui
+
+import ui_kit
 from components.notifications import notify
 from services.i18n import t
 
@@ -50,7 +52,7 @@ def content() -> None:
         with ui.column().classes('gap-1'):
             ui.label(t('packing.title')).classes('page-title')
             ui.label(t('packing.subtitle')).classes('text-sm text-muted')
-        ui.button(t('packing.add'), color='white',
+        ui_kit.button(t('packing.add'), color='white',
                   on_click=lambda: notify(t('packing.job_soon'), type='info')).props('flat no-caps').classes('button button-primary')
     ui.element('div').classes('divider mb-4')
 
@@ -77,7 +79,7 @@ def content() -> None:
                     f'flex:1;min-width:140px;padding:18px 24px;'
                     f'{"" if is_last else "border-right:1px solid var(--border)"}'):
                 with ui.row().classes('items-center gap-2 mb-1'):
-                    ui.icon(col_icon).style(f'font-size:1rem;color:{col_color}')
+                    ui_kit.icon(col_icon).style(f'font-size:1rem;color:{col_color}')
                     ui.label(t(_COL_KEY[col_name])).classes('label-text')
                 ui.label(str(cnt)).classes(f'text-2xl font-bold {text_cls}')
                 ui.label(t('packing.pct_of_jobs').format(n=pct)).classes('text-xs text-muted mt-1')
@@ -96,7 +98,7 @@ def content() -> None:
                 with ui.row().classes('items-center justify-between mb-4').style(
                         f'padding-bottom:12px;border-bottom:2px solid {col_color}'):
                     with ui.row().classes('items-center gap-2'):
-                        ui.icon(col_icon).style(f'font-size:1.1rem;color:{col_color}')
+                        ui_kit.icon(col_icon).style(f'font-size:1.1rem;color:{col_color}')
                         ui.label(t(_COL_KEY[col_name])).classes('font-semi text-base')
                     ui.label(str(len(jobs))).classes(f'badge {badge_cls}')
 
@@ -109,7 +111,7 @@ def content() -> None:
                             with ui.row().classes('items-center justify-between mb-2'):
                                 ui.label(job['id']).classes('font-semi text-sm')
                                 with ui.row().classes('items-center gap-1'):
-                                    ui.icon('event').style('font-size:12px;color:var(--faint-fg)')
+                                    ui_kit.icon('event').style('font-size:12px;color:var(--faint-fg)')
                                     ui.label(t('packing.due').format(date=job["due"])).classes('text-xs text-faint')
 
                             # Product + customer
@@ -119,17 +121,17 @@ def content() -> None:
                             # Chips row
                             with ui.row().classes('gap-2 flex-wrap mb-3'):
                                 with ui.element('span').classes('chip'):
-                                    ui.icon('inventory_2').style('font-size:11px;margin-right:3px')
+                                    ui_kit.icon('inventory_2').style('font-size:11px;margin-right:3px')
                                     ui.label(job['pack_type'])
                                 with ui.element('span').classes('chip'):
-                                    ui.icon('numbers').style('font-size:11px;margin-right:3px')
+                                    ui_kit.icon('numbers').style('font-size:11px;margin-right:3px')
                                     ui.label(t('packing.units').format(n=job["units"]))
 
                             # Footer: order ref + action
                             ui.element('div').classes('divider mt-0 mb-2')
                             with ui.row().classes('items-center justify-between'):
                                 ui.label(job['order']).classes('text-xs text-faint')
-                                ui.button(t(action_label_key), color='white',
+                                ui_kit.button(t(action_label_key), color='white',
                                           on_click=lambda jid=job['id'], at=action_type, nk=action_notify_key, tk=action_title_key:
                                           notify(t(nk).format(id=jid), type=at, title=t(tk)),
                                           ).props('flat no-caps').classes(f'button {action_cls} button-sm')

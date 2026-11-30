@@ -7,6 +7,8 @@ folder (see :mod:`core.logging_config`).
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.notifications import notify
 from core.logging_config import LOG_FILE, LOG_LEVELS, get_log_level, set_log_level
 from models.enums import UserRole
@@ -30,7 +32,7 @@ def content() -> None:
 
     if not _is_admin():
         with ui.column().classes('card w-full items-center gap-2 p-8'):
-            ui.icon('lock', size='2rem').classes('text-muted')
+            ui_kit.icon('lock', size='2rem').classes('text-muted')
             ui.label(t('appsettings.admin_only')).classes('text-muted')
         return
 
@@ -44,7 +46,7 @@ def content() -> None:
     # the default tab (general) is built right away.
     from views import audit_content, idps_content, sessions_content, users_content
 
-    with ui.tabs().classes('tabs-bar').on_value_change(
+    with ui_kit.tabs().classes('tabs-bar').on_value_change(
             lambda e: _activate(e.value)) as tabs:
         for _name, _key, _icon in [
             ('general',  'appsettings.tab.general',  'tune'),
@@ -54,7 +56,7 @@ def content() -> None:
             ('audit',    'appsettings.tab.audit',   'history'),
             ('idps',     'appsettings.tab.idps',    'vpn_key'),
         ]:
-            ui.tab(name=_name, label=t(_key), icon=_icon)
+            ui_kit.tab(name=_name, label=t(_key), icon=_icon)
 
     # First paint only builds the active tab; the other bodies wait for
     # their first activation (built once, then left in the DOM).
@@ -107,7 +109,7 @@ def _general_panel() -> None:
 
     with ui.column().classes('card w-full gap-1 p-6').style('max-width: 640px;'):
         with ui.row().classes('items-center gap-2'):
-            ui.icon('tune', size='sm').classes('text-muted')
+            ui_kit.icon('tune', size='sm').classes('text-muted')
             ui.label(t('appsettings.general_card')).classes('card-title')
 
         # -- log level -----------------------------------------------------
@@ -115,7 +117,7 @@ def _general_panel() -> None:
         ui.label(t('appsettings.logging_desc')).classes('card-description mb-2')
         with ui.element('div').classes('w-full'):
             ui.label(t('appsettings.log_level')).classes('field-label')
-            ui.select(
+            ui_kit.select(
                 LOG_LEVELS,
                 value=get_log_level(),
                 on_change=_on_level_change,
@@ -175,7 +177,7 @@ def _timezone_section() -> None:
     ui.label(t('appsettings.timezone')).classes('field-label')
     ui.label(t('appsettings.timezone_desc')).classes('card-description mb-2')
     with ui.element('div').classes('w-full'):
-        ui.select(
+        ui_kit.select(
             _options(),
             value=state['value'],
             on_change=_on_change,
@@ -207,11 +209,11 @@ def _sse_log_panel() -> None:
         ):
             if connected:
                 with ui.element('span').classes('badge badge-success').style('gap: 4px;'):
-                    ui.icon('bolt', size='0.9rem')
+                    ui_kit.icon('bolt', size='0.9rem')
                     ui.label(t('appsettings.sse_connected'))
             else:
                 with ui.element('span').classes('badge badge-danger').style('gap: 4px;'):
-                    ui.icon('power_off', size='0.9rem')
+                    ui_kit.icon('power_off', size='0.9rem')
                     ui.label(t('appsettings.sse_disconnected'))
             if last_chunk:
                 age = max(0, int(_time.time() - last_chunk))
@@ -241,27 +243,27 @@ def _sse_log_panel() -> None:
         with ui.row().classes('w-full items-center gap-2 flex-wrap'):
             if backend_stats is not None:
                 with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                    ui.icon('dns', size='0.9rem')
+                    ui_kit.icon('dns', size='0.9rem')
                     ui.label(t('appsettings.sse_backend_sub')
                              .format(n=backend_stats.get('subscribers', 0)))
                 with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                    ui.icon('tag', size='0.9rem')
+                    ui_kit.icon('tag', size='0.9rem')
                     ui.label(t('appsettings.sse_backend_seq')
                              .format(seq=backend_stats.get('seq', 0)))
                 with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                    ui.icon('schedule', size='0.9rem')
+                    ui_kit.icon('schedule', size='0.9rem')
                     ui.label(t('appsettings.sse_keepalives')
                              .format(n=backend_stats.get('keepalives', 0)))
             else:
                 with ui.element('span').classes('badge badge-warning').style('gap: 4px;'):
-                    ui.icon('wifi_off', size='0.9rem')
+                    ui_kit.icon('wifi_off', size='0.9rem')
                     ui.label(t('appsettings.sse_unavailable'))
             with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                ui.icon('download_done', size='0.9rem')
+                ui_kit.icon('download_done', size='0.9rem')
                 ui.label(t('appsettings.sse_events_rx')
                          .format(n=client.get('events', 0)))
             with ui.element('span').classes('badge badge-default').style('gap: 4px;'):
-                ui.icon('sync', size='0.9rem')
+                ui_kit.icon('sync', size='0.9rem')
                 ui.label(t('appsettings.sse_reconnects')
                          .format(n=client.get('connects', 0)))
 
@@ -285,13 +287,13 @@ def _sse_log_panel() -> None:
         display_tz = get_app_timezone()
         if rows is None:
             with ui.row().classes('items-start gap-2'):
-                ui.icon('error', size='1rem').classes('text-negative')
+                ui_kit.icon('error', size='1rem').classes('text-negative')
                 ui.label(error or t('appsettings.sse_unavailable')) \
                     .classes('text-sm').style('color: var(--negative, #c10015);')
             return
         if not rows:
             with ui.row().classes('items-center gap-2'):
-                ui.icon('check_circle', size='1rem').classes('text-muted')
+                ui_kit.icon('check_circle', size='1rem').classes('text-muted')
                 ui.label(t('appsettings.sse_ok')).classes('text-sm text-muted')
             return
         with ui.column().classes('w-full gap-0'):
@@ -310,10 +312,10 @@ def _sse_log_panel() -> None:
 
     with ui.column().classes('card w-full gap-1 p-6 mt-4').style('max-width: 960px;'):
         with ui.row().classes('items-center gap-2'):
-            ui.icon('monitor_heart', size='sm').classes('text-muted')
+            ui_kit.icon('monitor_heart', size='sm').classes('text-muted')
             ui.label(t('appsettings.sse_log')).classes('card-title')
             ui.space()
-            ui.button(icon='refresh', on_click=lambda: (log_list.refresh(),
+            ui_kit.button(icon='refresh', on_click=lambda: (log_list.refresh(),
                                                         stats_chips.refresh())) \
                 .props('flat dense').tooltip(t('common.refresh'))
         ui.label(t('appsettings.sse_log_desc')).classes('card-description mb-3')
@@ -413,7 +415,7 @@ def _logo_section() -> None:
         with ui.column().classes('items-center gap-2 flex-shrink-0'):
             logo_preview()
             i18n.bind(
-                ui.button(t('appsettings.logo_reset_btn'), icon='restore',
+                ui_kit.button(t('appsettings.logo_reset_btn'), icon='restore',
                            on_click=_on_reset)
                 .props('flat no-caps').classes('button button-ghost button-sm'),
                 'appsettings.logo_reset_btn',

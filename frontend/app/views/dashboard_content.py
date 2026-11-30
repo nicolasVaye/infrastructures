@@ -1,6 +1,8 @@
 """Dashboard page: KPI overview, revenue trend, order status and throughput charts."""
 
 from nicegui import ui
+
+import ui_kit
 import services.dashboard_data as data
 from components.notifications import notify
 from services.i18n import t
@@ -38,7 +40,7 @@ def _kpi_card(container, label: str, icon: str, key: str, kpis: dict) -> dict:
         with ui.element('div').classes('card flex-1').style('min-width:160px'):
             with ui.row().classes('items-center justify-between mb-3'):
                 ui.label(label).classes('label-text')
-                ui.icon(icon).style('font-size:1.2rem;color:var(--muted-fg)')
+                ui_kit.icon(icon).style('font-size:1.2rem;color:var(--muted-fg)')
             refs['value'] = ui.label(f"{unit}{val:,}").classes('text-2xl font-bold')
             delta_color  = 'text-success' if d >= 0 else 'text-danger'
             delta_prefix = '▲' if d >= 0 else '▼'
@@ -148,7 +150,7 @@ def content() -> None:
         with ui.column().classes('gap-0'):
             ui.label(t('dashboard.title')).classes('page-title')
             ui.label(t('dashboard.subtitle')).classes('text-sm text-muted')
-        refresh_btn = ui.button(t('dashboard.refresh'), icon='refresh', color='white') \
+        refresh_btn = ui_kit.button(t('dashboard.refresh'), icon='refresh', color='white') \
             .props('flat no-caps').classes('button button-outline')
 
     ui.element('div').classes('divider mb-4')

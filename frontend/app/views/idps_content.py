@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog, info_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import notify, notify_ongoing
@@ -33,7 +35,7 @@ def content() -> None:
 
         if not idps:
             with ui.column().classes('card w-full items-center gap-2 p-8'):
-                ui.icon('vpn_key_off', size='2rem').classes('text-muted')
+                ui_kit.icon('vpn_key_off', size='2rem').classes('text-muted')
                 ui.label(t('idps.empty')).classes('text-muted')
             return
 
@@ -57,7 +59,7 @@ def content() -> None:
                         with ui.element('span').classes(
                             'badge ' + ('badge-success' if i['enabled'] else 'badge-danger')
                         ).style('gap: 4px;'):
-                            ui.icon('check_circle' if i['enabled'] else 'block', size='0.9rem')
+                            ui_kit.icon('check_circle' if i['enabled'] else 'block', size='0.9rem')
                             ui.label(t('idps.enable') if i['enabled'] else t('idps.disabled'))
 
                     ui.label(i['issuer_url']).classes('text-xs text-muted truncate').style(
@@ -130,14 +132,14 @@ def content() -> None:
                         await _edit_dialog(item)
 
                     with ui.row().classes('items-center gap-1').style('width: 150px;'):
-                        ui.button(icon='power_settings_new', on_click=_toggle) \
+                        ui_kit.button(icon='power_settings_new', on_click=_toggle) \
                             .props('flat dense round').tooltip(
                                 t('idps.tip.disable') if i['enabled'] else t('idps.tip.enable'))
-                        ui.button(icon='health_and_safety', on_click=_verify) \
+                        ui_kit.button(icon='health_and_safety', on_click=_verify) \
                             .props('flat dense round color=info').tooltip(t('idps.tip.verify'))
-                        ui.button(icon='edit', on_click=_edit) \
+                        ui_kit.button(icon='edit', on_click=_edit) \
                             .props('flat dense round').tooltip(t('idps.tip.edit'))
-                        ui.button(icon='delete', on_click=_delete) \
+                        ui_kit.button(icon='delete', on_click=_delete) \
                             .props('flat dense round color=negative').tooltip(t('idps.tip.delete'))
 
     async def _edit_dialog(item: dict) -> None:
@@ -157,16 +159,16 @@ def content() -> None:
         # password toggle is a CONSTRUCTOR feature of ui.input (appended
         # slot + focus handling), not a Quasar prop: no builder for it.
         with dlg.field(t('idps.f_secret_keep')):
-            client_secret = ui.input(password=True,
+            client_secret = ui_kit.input(password=True,
                                      password_toggle_button=True,
                                      placeholder='unchanged') \
                 .props('outlined dense').classes('w-full')
         default_role = dlg.select(t('idps.f_role'), _ROLE_OPTIONS,
                                   item['default_role'])
         with dlg.card:
-            auto_create = ui.switch(t('idps.jit'),
+            auto_create = ui_kit.switch(t('idps.jit'),
                                     value=item['auto_create_users'])
-            enabled = ui.switch('Enabled — show the button on the login page',
+            enabled = ui_kit.switch('Enabled — show the button on the login page',
                                 value=item['enabled'])
         # Save stays greyed until a field really differs from the item.
         dlg.track(name, issuer, client_id, client_secret, default_role,
@@ -222,7 +224,7 @@ def content() -> None:
                             required=True) \
             .style('font-family: monospace;')
         with dlg.field(t('idps.f_secret')):
-            f_secret = ui.input(password=True, password_toggle_button=True,
+            f_secret = ui_kit.input(password=True, password_toggle_button=True,
                                 placeholder='••••••••') \
                 .props('outlined dense').classes('w-full')
         dlg.require(f_secret)
@@ -231,7 +233,7 @@ def content() -> None:
             ui.label(t('idps.tip')
                      + '/auth/oidc/callback (frontend base URL)') \
                 .classes('text-xs text-muted')
-            f_jit = ui.switch(t('idps.jit'), value=True)
+            f_jit = ui_kit.switch(t('idps.jit'), value=True)
         # Creation: the button greys until the user actually fills the form.
         dlg.track(f_name, f_issuer, f_client, f_secret, f_role, f_jit)
 
@@ -268,7 +270,7 @@ def content() -> None:
 
     # Add-provider button above the table, like the users tab
     with ui.row().classes('w-full justify-end mb-3'):
-        ui.button(t('idps.add'), icon='add', on_click=_open_create_dialog) \
+        ui_kit.button(t('idps.add'), icon='add', on_click=_open_create_dialog) \
             .classes('button button-primary')
 
     idps_table()

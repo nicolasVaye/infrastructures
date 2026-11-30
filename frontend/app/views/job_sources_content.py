@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.elevation import handle_write_error
@@ -133,7 +135,7 @@ def content() -> None:
         redel = dlg.number(t('jsources.col.redelivery'), value=jt['redelivery_window_seconds'],
                            hint=t('jsources.redelivery_hint'))
         with dlg.field(t('jsources.col.idempotent'), hint=t('jsources.idempotent_hint')):
-            idem = ui.switch(value=bool(jt.get('idempotent'))).classes('w-full')
+            idem = ui_kit.switch(value=bool(jt.get('idempotent'))).classes('w-full')
         dlg.track(desc, maxdur, redel, idem)
 
         def _save() -> None:
@@ -163,7 +165,7 @@ def content() -> None:
         types = _fetch_types()
 
         with ui.row().classes('w-full justify-end'):
-            ui.button(t('jsources.create'), icon='add',
+            ui_kit.button(t('jsources.create'), icon='add',
                       on_click=lambda: _source_dialog(None)).classes('button button-primary')
 
         cols = [
@@ -181,7 +183,7 @@ def content() -> None:
              'tip': t('jsources.tip.delete')},
         ]} for s in sources]
         with ui.element('div').classes('card w-full p-0 mb-6'):
-            tbl = ui.table(columns=cols, rows=rows, row_key='id', pagination=0).classes('w-full')
+            tbl = ui_kit.table(columns=cols, rows=rows, row_key='id', pagination=0).classes('w-full')
             tbl.add_slot('body-cell-actions', _ACTIONS_SLOT)
             tbl.on('edit', lambda e: _source_dialog(e.args))
             tbl.on('delete', lambda e: _delete_source(e.args))
@@ -191,7 +193,7 @@ def content() -> None:
 
         # -- job types registry ----------------------------------------------
         with ui.row().classes('w-full items-center gap-2 mb-2'):
-            ui.icon('category', size='1rem').classes('text-muted')
+            ui_kit.icon('category', size='1rem').classes('text-muted')
             ui.label(t('jsources.types_title')).classes('card-title')
         tcols = [
             {'name': 'job_type', 'label': t('jsources.col.job_type'), 'field': 'job_type', 'align': 'left'},
@@ -208,7 +210,7 @@ def content() -> None:
             'actions': [{'event': 'edit', 'icon': 'edit', 'tip': t('jsources.tip.edit_type')}],
         } for jt in types]
         with ui.element('div').classes('card w-full p-0'):
-            ttbl = ui.table(columns=tcols, rows=trows, row_key='job_type', pagination=0).classes('w-full')
+            ttbl = ui_kit.table(columns=tcols, rows=trows, row_key='job_type', pagination=0).classes('w-full')
             ttbl.add_slot('body-cell-actions', _ACTIONS_SLOT)
             ttbl.on('edit', lambda e: _type_dialog(e.args))
 

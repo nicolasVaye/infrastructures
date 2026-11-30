@@ -9,6 +9,8 @@ hub — see views/settings_content.py).
 
 from nicegui import ui
 
+import ui_kit
+
 from services.i18n import t
 from views._common import page_header
 
@@ -70,9 +72,9 @@ def content() -> None:
         with slot:
             _builders[name]()
 
-    with ui.tabs().classes('tabs-bar').on_value_change(lambda e: _activate(e.value)) as tabs:
+    with ui_kit.tabs().classes('tabs-bar').on_value_change(lambda e: _activate(e.value)) as tabs:
         for _name in _builders:
-            ui.tab(name=_name, label=t(f'nav.{_name}'), icon=_icons[_name])
+            ui_kit.tab(name=_name, label=t(f'nav.{_name}'), icon=_icons[_name])
 
     with ui.tab_panels(tabs, value='shipping').classes('w-full'):
         for _name in _builders:

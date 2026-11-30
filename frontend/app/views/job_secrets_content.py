@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.elevation import handle_write_error
@@ -57,7 +59,7 @@ def content() -> None:
         desc = dlg.text(t('jsecrets.description'), value=(secret or {}).get('description') or '')
         with dlg.field(t('jsecrets.secret'),
                        hint=t('jsecrets.secret_hint') if creating else t('jsecrets.secret_keep')):
-            pw = ui.input(password=True, password_toggle_button=True,
+            pw = ui_kit.input(password=True, password_toggle_button=True,
                           placeholder=t('jsecrets.secret_keep') if not creating else None) \
                 .props('outlined dense').classes('w-full')
         rotation = dlg.text(t('jsecrets.rotation_hint'),
@@ -167,9 +169,9 @@ def content() -> None:
         links = _fetch_links()
 
         with ui.row().classes('w-full justify-end gap-2'):
-            ui.button(t('jsecrets.link_add'), icon='link', on_click=_link_dialog) \
+            ui_kit.button(t('jsecrets.link_add'), icon='link', on_click=_link_dialog) \
                 .classes('button button-secondary')
-            ui.button(t('jsecrets.create'), icon='add', on_click=lambda: _secret_dialog(None)) \
+            ui_kit.button(t('jsecrets.create'), icon='add', on_click=lambda: _secret_dialog(None)) \
                 .classes('button button-primary')
 
         # -- secrets table ---------------------------------------------------
@@ -194,7 +196,7 @@ def content() -> None:
             ],
         } for s in secrets]
         with ui.element('div').classes('card w-full p-0 mb-6'):
-            tbl = ui.table(columns=cols, rows=rows, row_key='id', pagination=0).classes('w-full')
+            tbl = ui_kit.table(columns=cols, rows=rows, row_key='id', pagination=0).classes('w-full')
             tbl.add_slot('body-cell-actions', _ACTIONS_SLOT)
             tbl.on('edit', lambda e: _secret_dialog(e.args))
             tbl.on('delete', lambda e: _delete_secret(e.args))
@@ -204,7 +206,7 @@ def content() -> None:
 
         # -- link matrix ------------------------------------------------------
         with ui.row().classes('w-full items-center gap-2 mb-2'):
-            ui.icon('link', size='1rem').classes('text-muted')
+            ui_kit.icon('link', size='1rem').classes('text-muted')
             ui.label(t('jsecrets.links_title')).classes('card-title')
             ui.label(t('jsecrets.links_desc')).classes('text-xs text-muted')
         lcols = [
@@ -220,7 +222,7 @@ def content() -> None:
                          'tip': t('jsecrets.tip.unlink')}],
         } for l in links]
         with ui.element('div').classes('card w-full p-0'):
-            ltbl = ui.table(columns=lcols, rows=lrows, row_key='id', pagination=0).classes('w-full')
+            ltbl = ui_kit.table(columns=lcols, rows=lrows, row_key='id', pagination=0).classes('w-full')
             ltbl.add_slot('body-cell-actions', _ACTIONS_SLOT)
             ltbl.on('unlink', lambda e: _unlink(e.args))
 

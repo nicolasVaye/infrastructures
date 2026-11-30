@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog, info_dialog
 from components.notifications import notify
 from components.pager import pager
@@ -88,6 +90,15 @@ _AUDIT_THEMES: list[tuple[str, tuple[str, ...]]] = [
     ('audit.group.jobs', (
         AuditAction.JOB_SUBMITTED.value,
         AuditAction.JOB_CANCELLED.value,
+        AuditAction.JOB_TYPE_UPDATED.value,
+        AuditAction.JOB_CLAIMED.value,
+        AuditAction.JOB_TOKEN_REVOKED.value,
+        AuditAction.JOB_LEASE_EXPIRED.value,
+        AuditAction.SOURCE_MISMATCH.value,
+        AuditAction.LOG_REDACTED.value,
+        AuditAction.JOB_SOURCE_CREATED.value,
+        AuditAction.JOB_SOURCE_UPDATED.value,
+        AuditAction.JOB_SOURCE_DELETED.value,
     )),
     ('audit.group.security', (
         AuditAction.TWOFA_ENABLED.value,
@@ -96,6 +107,9 @@ _AUDIT_THEMES: list[tuple[str, tuple[str, ...]]] = [
         AuditAction.ELEVATED.value,
         AuditAction.ELEVATION_FAILED.value,
         AuditAction.REFRESH_REUSED.value,
+        AuditAction.SECRET_DELIVERED.value,
+        AuditAction.SECRET_DELIVERY_DENIED.value,
+        AuditAction.ALERT_RAISED.value,
     )),
     ('audit.group.vault', (
         AuditAction.PASSWORD_ENTRY_CREATED.value,
@@ -103,6 +117,20 @@ _AUDIT_THEMES: list[tuple[str, tuple[str, ...]]] = [
         AuditAction.PASSWORD_ENTRY_DELETED.value,
         AuditAction.PASSWORD_REVEALED.value,
         AuditAction.PASSWORD_REVEAL_FAILED.value,
+        AuditAction.JOB_SECRET_CREATED.value,
+        AuditAction.JOB_SECRET_UPDATED.value,
+        AuditAction.JOB_SECRET_DELETED.value,
+        AuditAction.JOB_SECRET_LINKED.value,
+        AuditAction.JOB_SECRET_UNLINKED.value,
+    )),
+    ('audit.group.workers', (
+        AuditAction.WORKER_LOGIN.value,
+        AuditAction.WORKER_LOGIN_FAILED.value,
+        AuditAction.WORKER_HEARTBEAT_STALE.value,
+        AuditAction.WORKER_CREATED.value,
+        AuditAction.WORKER_UPDATED.value,
+        AuditAction.WORKER_DELETED.value,
+        AuditAction.WORKER_REVOKED.value,
     )),
     ('audit.group.dcim', (
         AuditAction.DCIM_SITE_CREATED.value,
@@ -123,6 +151,14 @@ _AUDIT_THEMES: list[tuple[str, tuple[str, ...]]] = [
         AuditAction.DCIM_MODEL_DELETED.value,
         AuditAction.DCIM_ATTACHMENT_ADDED.value,
         AuditAction.DCIM_ATTACHMENT_DELETED.value,
+        AuditAction.DCIM_SITE_RESTORED.value,
+        AuditAction.DCIM_ROOM_RESTORED.value,
+        AuditAction.DCIM_RACK_RESTORED.value,
+        AuditAction.DCIM_DEVICE_RESTORED.value,
+        AuditAction.DCIM_STOCK_CREATED.value,
+        AuditAction.DCIM_STOCK_UPDATED.value,
+        AuditAction.DCIM_STOCK_DELETED.value,
+        AuditAction.DCIM_STOCK_RESTORED.value,
     )),
 ]
 
@@ -188,7 +224,7 @@ def content() -> None:
         except ApiError as exc:
             if getattr(exc, 'status_code', None) in (401, 403):
                 with ui.column().classes('card w-full items-center gap-2 p-8'):
-                    ui.icon('lock', size='1.5rem').classes('text-muted')
+                    ui_kit.icon('lock', size='1.5rem').classes('text-muted')
                     ui.label(t('appsettings.admin_only')).classes('text-muted')
                 return
             raise
@@ -204,7 +240,7 @@ def content() -> None:
 
         if not entries:
             with ui.column().classes('card w-full items-center gap-2 p-8'):
-                ui.icon('history', size='2rem').classes('text-muted')
+                ui_kit.icon('history', size='2rem').classes('text-muted')
                 ui.label(t('audit.empty')).classes('text-muted')
             return
 
@@ -235,7 +271,7 @@ def content() -> None:
 
                     with ui.element('div').style('width: 190px;'):
                         with ui.element('span').classes(badge_cls).style('gap: 4px;'):
-                            ui.icon(icon, size='0.9rem')
+                            ui_kit.icon(icon, size='0.9rem')
                             ui.label(_action_label(e['action']))
 
                     ui.label(detail_text or '—').classes('flex-1 truncate text-sm')
@@ -283,13 +319,13 @@ def content() -> None:
                     actions = _THEME_ACTIONS.get(state['category'], ())
                 return {a: _action_label(a) for a in actions}
 
-            category_select = ui.select(
+            category_select = ui_kit.select(
                 options=_category_options(),
                 value=state['category'],
                 label=t('audit.filter.category'),
             ).props('outlined dense no-caps').classes('audit-filter-select')
 
-            action_select = ui.select(
+            action_select = ui_kit.select(
                 options=_action_options(),
                 value=[],
                 multiple=True,
@@ -324,14 +360,14 @@ def content() -> None:
                 action_select.set_value([])
                 audit_table.refresh()
 
-            ui.button(t('audit.filter.reset'), icon='filter_alt_off',
+            ui_kit.button(t('audit.filter.reset'), icon='filter_alt_off',
                       on_click=_reset_filter) \
                 .props('flat no-caps').classes('button button-ghost')
 
         with ui.row().classes('items-center gap-2'):
-            ui.button(t('common.refresh'), icon='refresh', on_click=lambda: audit_table.refresh()) \
+            ui_kit.button(t('common.refresh'), icon='refresh', on_click=lambda: audit_table.refresh()) \
                 .props('flat no-caps').classes('button button-secondary')
-            ui.button(t('audit.clear'), icon='delete_sweep', on_click=_clear) \
+            ui_kit.button(t('audit.clear'), icon='delete_sweep', on_click=_clear) \
                 .props('flat no-caps color=negative').classes('button button-ghost')
 
     audit_table()

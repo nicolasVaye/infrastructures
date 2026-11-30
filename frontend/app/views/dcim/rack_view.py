@@ -9,6 +9,8 @@ import math
 from pathlib import Path
 
 from nicegui import app, ui
+
+import ui_kit
 from nicegui.elements.tooltip import Tooltip
 
 from components.dialogs import confirm_dialog
@@ -267,12 +269,12 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                     'height:100%;overflow-y:auto;padding:2px 4px;'))
         else:
             _stack.enter_context(_dialog_scope())
-            dialog = _stack.enter_context(ui.dialog())
+            dialog = _stack.enter_context(ui_kit.dialog())
             _stack.enter_context(
                 ui.column().classes('login-card gap-3')
                 .style('min-width:1060px;max-width:1240px'))
         with ui.row().classes('items-center gap-2'):
-            ui.icon('view_module', size='1.2rem').classes('text-muted')
+            ui_kit.icon('view_module', size='1.2rem').classes('text-muted')
             ui.label(rack['name']).classes('section-title')
             _owner_cell(rack)
 
@@ -684,7 +686,7 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
             ui.label(t('dcim.drag.hint')).classes('text-xs text-muted')
         if dialog is not None:
             with ui.row().classes('justify-end gap-2 w-full'):
-                ui.button(t('common.close'), on_click=dialog.close) \
+                ui_kit.button(t('common.close'), on_click=dialog.close) \
                     .props('no-caps').classes('button button-secondary')
     if dialog is not None:
         dialog.open()

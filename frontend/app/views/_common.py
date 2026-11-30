@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from nicegui import ui
 
+import ui_kit
+
 from services.i18n import t
 from services.tz import format_local
 
@@ -74,7 +76,7 @@ def _debug_banner() -> None:
     def _chip(key: str, cls: str, icon: str) -> None:
         with ui.element('span').classes(f'badge badge-{cls}') \
                 .style('gap: 3px;') as span:
-            ui.icon(icon, size='0.7rem')
+            ui_kit.icon(icon, size='0.7rem')
             labels[key] = ui.label('')
         labels[key + '_chip'] = span
 

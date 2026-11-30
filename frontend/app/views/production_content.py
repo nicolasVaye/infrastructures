@@ -1,6 +1,8 @@
 """Production page: live line status, KPI summary and hourly throughput chart."""
 
 from nicegui import ui
+
+import ui_kit
 from components.notifications import notify
 from services.i18n import t
 
@@ -45,7 +47,7 @@ def content(searchFilter=None) -> None:
         with ui.column().classes('gap-1'):
             ui.label(t('production.title')).classes('page-title')
             ui.label(t('production.subtitle')).classes('text-sm text-muted')
-        ui.button(t('production.add'), color='white',
+        ui_kit.button(t('production.add'), color='white',
                   on_click=lambda: notify(t('production.wo_soon'), type='info')).props('flat no-caps').classes('button button-primary')
     ui.element('div').classes('divider mb-4')
 
@@ -67,7 +69,7 @@ def content(searchFilter=None) -> None:
             with ui.element('div').classes('card').style('min-width:150px;flex:1'):
                 with ui.row().classes('items-start justify-between mb-3'):
                     ui.label(label).classes('label-text')
-                    ui.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
+                    ui_kit.icon(icon).style('font-size:1.15rem;color:var(--muted-fg)')
                 ui.label(value).classes(f'text-2xl font-bold {color}')
                 ui.label(sub).classes('text-xs text-muted mt-1')
 
@@ -77,7 +79,7 @@ def content(searchFilter=None) -> None:
             with ui.column().classes('gap-0'):
                 ui.label(t('production.line_status')).classes('card-title')
                 ui.label(t('production.lines_count').format(n=len(_LINES))).classes('text-xs text-muted mt-1')
-            ui.button(t('common.refresh'), color='white',
+            ui_kit.button(t('common.refresh'), color='white',
                       on_click=lambda: notify(t('production.refreshed'), type='info')).props('flat no-caps').classes('button button-ghost button-sm')
         with ui.element('table').classes('data-table w-full'):
             with ui.element('thead'):

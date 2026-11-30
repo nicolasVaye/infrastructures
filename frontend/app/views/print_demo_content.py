@@ -4,6 +4,8 @@ import base64
 
 from nicegui import ui
 
+import ui_kit
+
 from components.print_component import encode_html, encode_image, encode_page, open_print
 from services.i18n import t
 
@@ -81,7 +83,7 @@ def content() -> None:
         # Card 1: Raw HTML
         with ui.element('div').classes('card flex-1 flex flex-col').style('min-width:260px; max-width:380px'):
             with ui.row().classes('items-center gap-2 mb-1'):
-                ui.icon('code', size='sm').classes('text-primary')
+                ui_kit.icon('code', size='sm').classes('text-primary')
                 ui.label(t('print_demo.html_title')).classes('card-title')
             ui.label(t('print_demo.html_desc')).classes('text-sm text-muted mt-2')
 
@@ -99,13 +101,13 @@ def content() -> None:
             ui.element('div').style('flex:1')  # pushes button to bottom
             ui.separator().classes('my-4')
 
-            ui.button(t('print_demo.btn_html'), icon='print', on_click=_print_html) \
+            ui_kit.button(t('print_demo.btn_html'), icon='print', on_click=_print_html) \
                 .props('unelevated').classes('btn btn-primary w-full')
 
         # Card 2: Base64 Image
         with ui.element('div').classes('card flex-1 flex flex-col').style('min-width:260px; max-width:380px'):
             with ui.row().classes('items-center gap-2 mb-1'):
-                ui.icon('image', size='sm').classes('text-primary')
+                ui_kit.icon('image', size='sm').classes('text-primary')
                 ui.label(t('print_demo.image_title')).classes('card-title')
             ui.label(t('print_demo.image_desc')).classes('text-sm text-muted mt-2')
 
@@ -122,13 +124,13 @@ def content() -> None:
             ui.element('div').style('flex:1')  # pushes button to bottom
             ui.separator().classes('my-4')
 
-            ui.button(t('print_demo.btn_image'), icon='print', on_click=_print_image) \
+            ui_kit.button(t('print_demo.btn_image'), icon='print', on_click=_print_image) \
                 .props('unelevated').classes('btn btn-primary w-full')
 
         # Card 3: Structured page
         with ui.element('div').classes('card flex-1 flex flex-col').style('min-width:260px; max-width:380px'):
             with ui.row().classes('items-center gap-2 mb-1'):
-                ui.icon('article', size='sm').classes('text-primary')
+                ui_kit.icon('article', size='sm').classes('text-primary')
                 ui.label(t('print_demo.page_title')).classes('card-title')
             ui.label(t('print_demo.page_desc')).classes('text-sm text-muted mt-2')
 
@@ -147,7 +149,7 @@ def content() -> None:
             ui.element('div').style('flex:1')  # pushes button to bottom
             ui.separator().classes('my-4')
 
-            ui.button(t('print_demo.btn_page'), icon='print', on_click=_print_page) \
+            ui_kit.button(t('print_demo.btn_page'), icon='print', on_click=_print_page) \
                 .props('unelevated').classes('btn btn-primary w-full')
 
 

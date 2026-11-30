@@ -14,6 +14,8 @@ import secrets
 
 from nicegui import app, ui
 
+import ui_kit
+
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import notify
@@ -86,7 +88,7 @@ def content() -> None:
             notify(str(getattr(exc, 'detail', exc)) or str(exc),
                    type='negative')
             return
-        with ui.dialog() as dlg, ui.column().classes('card gap-4 p-6') \
+        with ui_kit.dialog() as dlg, ui.column().classes('card gap-4 p-6') \
                 .style('min-width: 420px; max-width: 520px'):
             ui.label(row['name']).classes('card-title')
             with ui.column().classes('w-full gap-1'):
@@ -95,9 +97,9 @@ def content() -> None:
                     .style('font-family: monospace; '
                            'word-break: break-all; user-select: all;')
             with ui.row().classes('w-full justify-end gap-2'):
-                ui.button(t('common.close'), on_click=dlg.close) \
+                ui_kit.button(t('common.close'), on_click=dlg.close) \
                     .props('no-caps').classes('button button-secondary')
-                ui.button(t('pw.copy'), icon='content_copy',
+                ui_kit.button(t('pw.copy'), icon='content_copy',
                           on_click=lambda: _copy_to_clipboard(out['password'])) \
                     .props('no-caps').classes('button button-primary')
         dlg.open()
@@ -133,11 +135,11 @@ def content() -> None:
                 # (masked field + toggle button), not a Quasar prop; the
                 # placeholder is also constructor-only (there is no
                 # set_placeholder on Input — the v7.98 edit bug).
-                pw = ui.input(value='', password=True,
+                pw = ui_kit.input(value='', password=True,
                               password_toggle_button=True,
                               placeholder=(t('pw.keep') if entry else None)) \
                     .props('outlined dense').classes('w-full')
-                ui.button(icon='casino',
+                ui_kit.button(icon='casino',
                           on_click=lambda: pw.set_value(_generate_password())) \
                     .props('flat dense round').tooltip(t('pw.generate'))
         if entry is None:
@@ -192,10 +194,10 @@ def content() -> None:
     with ui.element('div').classes('card w-full'):
         with ui.row().classes('w-full items-center justify-between gap-4 mb-4'):
             with ui.element('div').style('flex: 1; max-width: 360px;'):
-                search = ui.input(placeholder=t('pw.search')) \
+                search = ui_kit.input(placeholder=t('pw.search')) \
                     .props('outlined dense clearable').classes('w-full')
                 search.on_value_change(lambda _e: table.refresh())
-            ui.button(t('pw.add'), icon='add',
+            ui_kit.button(t('pw.add'), icon='add',
                       on_click=lambda: _entry_dialog(None)) \
                 .props('no-caps').classes('button button-primary')
 
@@ -204,7 +206,7 @@ def content() -> None:
             entries = _fetch_entries((search.value or '').strip())
             if not entries:
                 with ui.column().classes('w-full items-center py-8 gap-2'):
-                    ui.icon('password', size='2rem').classes('text-muted')
+                    ui_kit.icon('password', size='2rem').classes('text-muted')
                     ui.label(
                         t('pw.empty') if not (search.value or '').strip()
                         else t('pw.no_match')).classes('text-sm text-muted')
@@ -239,7 +241,7 @@ def content() -> None:
                  'field': 'updated', 'align': 'left'},
                 {'name': 'actions', 'label': '', 'field': 'actions'},
             ]
-            tbl = ui.table(columns=columns, rows=rows,
+            tbl = ui_kit.table(columns=columns, rows=rows,
                            row_key='id').classes('w-full')
             tbl.add_slot('body-cell-actions', _ACTIONS_SLOT)
             # e.args = the row (see _ACTIONS_SLOT); the handlers are async
