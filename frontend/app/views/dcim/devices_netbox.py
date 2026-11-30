@@ -27,7 +27,8 @@ from components.notifications import notify
 from services.i18n import t
 from views._common import debug_timer, page_header, safe_auto_refresh
 from views.dcim.common import POLL_SECONDS, _call, _fetch, _is_admin, _write
-from views.dcim_assets import _CATEGORIES
+from views.dcim.undo import push_edit, push_restore
+from views.dcim_assets import _CATEGORIES, _lib_match, _lib_url
 
 _PER_PAGE_OPTIONS = [25, 50, 100, 250, 500]
 
@@ -60,7 +61,8 @@ _BODY_NAME_SLOT = '''
     <q-td :props="props">
         <q-icon :name="props.row.cat_icon" size="1rem"
                 class="text-muted q-mr-xs" style="vertical-align:-2px"/>
-        <span class="text-weight-bold text-primary">{{ props.row.hostname }}</span>
+        <span class="text-weight-bold text-primary cursor-pointer"
+              @click="$parent.$emit('nb-open', props.row.id)">{{ props.row.hostname }}</span>
     </q-td>
 '''
 
@@ -352,6 +354,10 @@ def content() -> None:
                     tbl.on('nb-sort', _on_sort)
                     tbl.on('nb-sel', _on_sel)
                     tbl.on('nb-sel-all', _on_sel_all)
+                    # NetBox behavior: clicking the Name opens the object's
+                    # detail fiche (same tab).
+                    tbl.on('nb-open', lambda e: ui.navigate.to(
+                        f'/dcim/devices-netbox/{e.args}'))
 
             table()
 
@@ -454,3 +460,229 @@ def content() -> None:
     debug_timer(POLL_SECONDS,
                 safe_auto_refresh(lambda: _refresh_all()),
                 'nb-devices-poll')
+
+
+# ============================================================ detail fiche
+def detail(device_id: int) -> None:
+    """NetBox-style object detail fiche — /dcim/devices-netbox/<id>.
+
+    Same behavior as NetBox: clicking the Name in the list navigates here
+    (same tab). Header with back link + status badge + Edit/Delete (admin),
+    a "main" attribute panel, and side cards for the model images
+    (front/rear — uploaded attachment first, devicetype library fallback)
+    and the device's own attachments.
+    """
+    admin = _is_admin()
+    try:
+        d = _fetch(f'/dcim/devices/{device_id}')
+    except Exception:  # 404 (unknown/soft-deleted id) -> "not found" fiche
+        d = None
+    racks = _fetch('/dcim/racks') or []
+    rooms = _fetch('/dcim/rooms') or []
+    sites = _fetch('/dcim/sites') or []
+    stocks = _fetch('/dcim/stocks') or []
+    rack_name = {r['id']: r['name'] for r in racks}
+    rack_room = {r['id']: r['room_id'] for r in racks}
+    stock_room = {s['id']: s['room_id'] for s in stocks}
+    stock_name = {s['id']: s['name'] for s in stocks}
+    room_name = {r['id']: r['name'] for r in rooms}
+    room_site = {r['id']: r['site_id'] for r in rooms}
+    site_name = {s['id']: s['name'] for s in sites}
+
+    def _back() -> None:
+        ui.navigate.to('/dcim/devices-netbox')
+
+    if not d:
+        page_header(t('nav.dcim_devices'), t('nb.subtitle'))
+        with ui.row().classes('items-center gap-2'):
+            ui.button(icon='arrow_back', on_click=_back).props('flat round') \
+                .tooltip(t('nb.back'))
+            ui.label(t('nb.not_found')).classes('text-lg text-negative')
+        return
+
+    room_id = None
+    if d.get('rack_id'):
+        room_id = rack_room.get(d['rack_id'])
+    elif d.get('stock_id'):
+        room_id = stock_room.get(d['stock_id'])
+    site_id = room_site.get(room_id) if room_id is not None else None
+    cat_key, cat_icon = _CATEGORIES.get(
+        d.get('category'), ('dcim.cat.other', 'widgets'))
+    label = d.get('hostname') or d.get('serial') or f"#{d['id']}"
+    _STATUS_BADGE = {'active': 'badge-success', 'stock': 'badge-default',
+                     'maintenance': 'badge-warning',
+                     'decommissioned': 'badge-negative'}
+
+    def _edit_dialog() -> None:
+        dlg = EditDialog(t('dcim.device.edit'))
+        hostname = dlg.text(t('dcim.col.hostname'), d.get('hostname') or '',
+                            required=True)
+        serial = dlg.text(t('dcim.col.serial'), d.get('serial') or '')
+        rack = dlg.select(
+            t('dcim.col.rack'),
+            {**{r['id']: r['name'] for r in racks},
+             None: t('dcim.not_racked')},
+            d.get('rack_id'))
+        pos = dlg.number(t('dcim.col.u_start'), d.get('rack_position_start'), min=1)
+        stock = dlg.select(
+            t('dcim.col.stock'),
+            {**{s['id']: f"{room_name.get(s['room_id'], '?')} › {s['name']}"
+                for s in stocks},
+             None: t('dcim.stock.none')},
+            d.get('stock_id'))
+        rack.on_value_change(
+            lambda e: stock.set_value(None) if e.value else None)
+        stock.on_value_change(
+            lambda e: rack.set_value(None) if e.value else None)
+        status = dlg.select(t('dcim.col.status'),
+                            ['active', 'stock', 'maintenance', 'decommissioned'],
+                            d['status'])
+        owner = dlg.select(t('dcim.col.owner'),
+                           {'operator': t('dcim.owner.operator'),
+                            'tenant': t('dcim.owner.tenant')},
+                           d['owner_type'])
+        tenant_id = dlg.number(t('dcim.col.tenant_id'), d.get('owner_tenant_id'))
+        cost = dlg.number(t('dcim.col.cost'), d.get('acquisition_cost'))
+
+        def _save():
+            payload = {
+                'hostname': hostname.value or None,
+                'serial': serial.value or None,
+                'rack_id': rack.value,
+                'rack_position_start': int(pos.value)
+                if rack.value and pos.value else None,
+                'stock_id': stock.value if not rack.value else None,
+                'status': status.value,
+                'owner_type': owner.value,
+                'owner_tenant_id': int(tenant_id.value)
+                if owner.value == 'tenant' else None,
+                'acquisition_cost': cost.value,
+            }
+            if _call('patch', f"/dcim/devices/{d['id']}", json=payload):
+                push_edit('patch', f"/dcim/devices/{d['id']}", {
+                    'hostname': d.get('hostname'), 'serial': d.get('serial'),
+                    'rack_id': d.get('rack_id'),
+                    'rack_position_start': d.get('rack_position_start'),
+                    'stock_id': d.get('stock_id'), 'status': d['status'],
+                    'owner_type': d['owner_type'],
+                    'owner_tenant_id': d.get('owner_tenant_id'),
+                    'acquisition_cost': d.get('acquisition_cost')})
+                dlg.close()
+                notify(t('dcim.saved'), type='positive')
+                ui.navigate.reload()
+
+        dlg.track(hostname, serial, rack, pos, stock, status,
+                  owner, tenant_id, cost)
+        dlg.footer(_save)
+        dlg.open()
+
+    async def _delete() -> None:
+        ok = await confirm_dialog(
+            t('dcim.device.delete_confirm').format(name=label),
+            title=t('dcim.delete'), danger=True)
+        if not ok:
+            return
+        if _call('delete', f"/dcim/devices/{d['id']}"):
+            push_restore('device', d['id'])
+            notify(t('dcim.device.deleted'), type='positive')
+            _back()
+
+    # -- header: back link + title + status badge + actions (NetBox style) --
+    with ui.row().classes('w-full items-center gap-2 mt-0 mb-3'):
+        ui.button(icon='arrow_back', on_click=_back).props('flat round') \
+            .tooltip(t('nb.back'))
+        ui.icon(cat_icon).classes('text-2xl text-muted')
+        ui.label(label).classes('page-title')
+        ui.element('span').classes(
+            f"badge {_STATUS_BADGE.get(d['status'], 'badge-default')}") \
+            .add_slot('default', d['status'])
+        ui.space()
+        if admin:
+            ui.button(icon='edit', on_click=_edit_dialog).props('flat round') \
+                .tooltip(t('dcim.device.edit'))
+            ui.button(icon='delete', color='negative', on_click=_delete) \
+                .props('flat round').tooltip(t('dcim.delete'))
+    ui.element('div').classes('divider mb-4')
+
+    with ui.row().classes('w-full items-start gap-4 no-wrap'):
+        # -- main attribute panel -------------------------------------------
+        with ui.card().classes('flex-grow min-w-0 p-4'):
+            ui.label(t('nb.main')).classes('section-title mb-2')
+
+            def _kv(k: str, v) -> None:
+                with ui.row().classes('w-full items-center justify-between py-1 border-b'):
+                    ui.label(k).classes('text-sm text-muted')
+                    ui.label(str(v)).classes('text-sm text-right')
+
+            _kv(t('dcim.col.hostname'), label)
+            _kv(t('dcim.col.serial'), d.get('serial') or '—')
+            _kv(t('dcim.col.status'), d['status'])
+            _kv(t('dcim.col.site'), site_name.get(site_id) or '—')
+            _kv(t('dcim.col.room'), room_name.get(room_id) or '—')
+            _kv(t('dcim.col.rack'),
+                rack_name.get(d.get('rack_id')) or t('dcim.not_racked'))
+            if d.get('rack_id'):
+                _kv(t('dcim.col.u'),
+                    f"{d.get('rack_position_start')} (+{d.get('height_u', 1)}U)")
+            if d.get('stock_id'):
+                _kv(t('dcim.col.stock'),
+                    f"{room_name.get(stock_room.get(d['stock_id']), '?')} › "
+                    f"{stock_name.get(d['stock_id'])}")
+            _kv(t('dcim.col.category'), t(cat_key))
+            _kv(t('dcim.col.model'),
+                f"{d.get('brand') or '?'} {d.get('model_name') or '?'}")
+            _kv(t('dcim.col.height_u'), f"{d.get('height_u', 1)}U")
+            _kv(t('dcim.col.owner'),
+                t('dcim.owner.operator') if d['owner_type'] == 'operator'
+                else t('dcim.owner.tenant'))
+            if d.get('owner_tenant_id'):
+                _kv(t('dcim.col.tenant_id'), d['owner_tenant_id'])
+            _kv(t('dcim.col.cost'), d.get('acquisition_cost') or '—')
+            _kv(t('nb.created'), d.get('created_at') or '—')
+
+        # -- side column: model images + attachments --------------------------
+        with ui.column().classes('w-[340px] flex-shrink-0 gap-4'):
+            with ui.card().classes('w-full p-4'):
+                ui.label(t('nb.images')).classes('section-title mb-2')
+                model_atts = _fetch('/dcim/attachments', params={
+                    'entity_type': 'device_model',
+                    'entity_id': d['device_model_id']}) or []
+                imgs = {a['kind']: a for a in model_atts
+                        if a['kind'] in ('image_front', 'image_rear')}
+                shown = False
+                for kind, face_key in (('image_front', 'nb.face_front'),
+                                       ('image_rear', 'nb.face_rear')):
+                    a = imgs.get(kind)
+                    if a:
+                        ui.label(t(face_key)).classes('text-xs text-muted')
+                        ui.image(f'/dcim-attachment/{a["id"]}?inline=1') \
+                            .classes('w-full mb-2')
+                        shown = True
+                if not shown:
+                    # devicetype-library fallback image for the model
+                    entry = _lib_match('device', d.get('brand'),
+                                       d.get('model_name'))
+                    for face, face_key in (('front', 'nb.face_front'),
+                                           ('rear', 'nb.face_rear')):
+                        url = _lib_url(entry, face)
+                        if url:
+                            ui.label(t(face_key)).classes('text-xs text-muted')
+                            ui.image(url).classes('w-full mb-2')
+                            shown = True
+                if not shown:
+                    ui.label(t('nb.no_image')).classes('text-sm text-muted')
+
+            with ui.card().classes('w-full p-4'):
+                ui.label(t('nb.attachments')).classes('section-title mb-2')
+                datts = _fetch('/dcim/attachments', params={
+                    'entity_type': 'device', 'entity_id': d['id']}) or []
+                if not datts:
+                    ui.label(t('dcim.files.empty')).classes('text-sm text-muted')
+                for a in datts:
+                    with ui.row().classes('w-full items-center justify-between'):
+                        ui.label(f"{a['kind']} — {a['filename']}").classes('text-sm')
+                        ui.button(icon='download',
+                                  on_click=lambda aid=a['id']: ui.download(
+                                      f'/dcim-attachment/{aid}')) \
+                            .props('flat dense round') \
+                            .tooltip(t('dcim.files.download'))

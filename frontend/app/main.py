@@ -815,6 +815,7 @@ def root():
     '/dcim/racks' : dcim_racks_page,   # legacy URL -> redirects to /dcim/sites
     '/dcim/devices': dcim_devices_page,
     '/dcim/devices-netbox': dcim_devices_netbox_page,
+    '/dcim/devices-netbox/{device_id}': dcim_device_netbox_detail_page,
     '/dcim/models': dcim_models_page,
     **{f'/demo-{i}': (lambda i=i: _localized(demo_content.content, i)) for i in range(2, 9)},
     '/passwords' : passwords,
@@ -931,6 +932,10 @@ def dcim_devices_page():
 def dcim_devices_netbox_page():
     """NetBox-style device list (visual comparison page)."""
     _localized(devices_netbox_content.content)
+
+def dcim_device_netbox_detail_page(device_id: int):
+    """NetBox-style device detail fiche (opened by clicking the Name)."""
+    _localized(devices_netbox_content.detail, device_id)
 
 def dcim_models_page():
     dcim_page('models')

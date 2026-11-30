@@ -23,6 +23,21 @@ def _rack(tok, name):
                 if r["name"] == name)
 
 
+def _wait_rack(tok, name, pred, timeout=12.0):
+    """Poll the API until the rack matches ``pred`` (the nudge PATCH is an
+    async round trip — a fixed sleep races on slow CI runners and reads the
+    pre-PATCH value, which showed up as a phantom '0.0' failure)."""
+    import time as _t
+    end = _t.time() + timeout
+    last = _rack(tok, name)
+    while _t.time() < end:
+        if pred(last):
+            return last
+        _t.sleep(0.3)
+        last = _rack(tok, name)
+    return last
+
+
 
 
 def test(page) -> None:
@@ -42,39 +57,55 @@ def test(page) -> None:
         # Arrow keys: 3 presses RIGHT = +0.3 m, one UP = -0.1 m.
         for _ in range(3):
             page.keyboard.press("ArrowRight")
-            sleep(0.6)
+            sleep(0.3)
         page.keyboard.press("ArrowUp")
-        sleep(2.0)
-        r = _rack(tok, "zz-nudge")
+        r = _wait_rack(tok, "zz-nudge",
+                       lambda r: round(r["x_m"] - X0, 2) == 0.3
+                       and round(r["y_m"] - Y0, 2) == -0.1)
         check("3 arrows right = +0.3 m",
               round(r["x_m"] - X0, 2), 0.3)
         check("arrow up = -0.1 m",
               round(r["y_m"] - Y0, 2), -0.1)
 
-        # Shift+arrow = 1 m.
-        page.keyboard.press("Shift+ArrowDown")
-        sleep(2.0)
-        r = _rack(tok, "zz-nudge")
+        # Shift+arrow = 1 m (explicit down/up: press("Shift+ArrowDown") is
+        # the form that lost the modifier once on the CI runner).
+        page.keyboard.down("Shift")
+        page.keyboard.press("ArrowDown")
+        page.keyboard.up("Shift")
+        r = _wait_rack(tok, "zz-nudge",
+                       lambda r: round(r["y_m"] - (Y0 - 0.1), 2) == 1.0)
         check("shift+arrow down = 1 m",
               round(r["y_m"] - (Y0 - 0.1), 2), 1.0)
 
         # Ctrl+Z UNDOES THE WHOLE STREAK in one press (coalescing).
         page.keyboard.press("Control+z")
-        sleep(2.5)
-        r = _rack(tok, "zz-nudge")
+        r = _wait_rack(tok, "zz-nudge",
+                       lambda r: (round(r["x_m"], 2), round(r["y_m"], 2))
+                       == (round(X0, 2), round(Y0, 2)))
         check("Ctrl+Z restores the pre-streak placement",
               (round(r["x_m"], 2), round(r["y_m"], 2)),
               (round(X0, 2), round(Y0, 2)))
 
         # The property panel D-pad drives the same path (no keyboard
-        # needed — tablets): one click LEFT = -0.1 m.
+        # needed — tablets): one click LEFT = -0.1 m. Click with retry:
+        # right after the Ctrl+Z the view rebuilds and a click can land on
+        # a stale element (lost click showed up as a phantom 0.0).
+        def _pad_click(icon, pred):
+            r = _rack(tok, "zz-nudge")
+            for _ in range(3):
+                if pred(r):
+                    break
+                page.locator("button", has_text=icon).first.click()
+                r = _wait_rack(tok, "zz-nudge", pred, timeout=4.0)
+            return r
+
         pad = page.locator("button",
                            has_text="keyboard_arrow_left")
         check("plan header carries the fine-placement pad",
               pad.count() >= 1, True)
-        pad.first.click()
-        sleep(2.0)
-        r = _rack(tok, "zz-nudge")
+        sleep(0.5)
+        r = _pad_click("keyboard_arrow_left",
+                       lambda r: round(r["x_m"] - X0, 2) == -0.1)
         check("pad button left = -0.1 m",
               round(r["x_m"] - X0, 2), -0.1)
 
@@ -105,14 +136,33 @@ def test(page) -> None:
         check("arrows never scroll while a rack is selected",
               after, scrolls)
 
-        # Pad step selector: switch to 1 m, a pad click moves 1 m.
-        page.locator("button", has_text="1 m").first.click()
-        sleep(0.8)
+        # Pad step selector: switch to 1 m, a pad click moves 1 m. Wait for
+        # aria-pressed="true" on the toggle — a click landing on a stale
+        # element right after a refresh is silently lost (the pad then
+        # stayed at 10 cm and retries accumulated bogus 0.1 steps).
+        def _toggle_1m_active():
+            return page.evaluate(
+                "() => { const b = [...document.querySelectorAll('button')]"
+                ".find(x => x.textContent.trim() === '1 m');"
+                "return !!b && b.getAttribute('aria-pressed') === 'true'; }")
+
+        for _ in range(3):
+            page.locator("button", has_text="1 m").first.click()
+            sleep(0.6)
+            if _toggle_1m_active():
+                break
+        check("pad step toggle switched to 1 m", _toggle_1m_active(), True)
+        sleep(0.5)
         x_before = _rack(tok, "zz-nudge")["x_m"]
         page.locator("button",
                      has_text="keyboard_arrow_right").first.click()
-        sleep(2.0)
-        r = _rack(tok, "zz-nudge")
+        r = _wait_rack(tok, "zz-nudge",
+                       lambda r: round(r["x_m"] - x_before, 2) != 0.0)
+        if round(r["x_m"] - x_before, 2) == 0.0:  # lost click: retry once
+            page.locator("button",
+                         has_text="keyboard_arrow_right").first.click()
+            r = _wait_rack(tok, "zz-nudge",
+                           lambda r: round(r["x_m"] - x_before, 2) != 0.0)
         check("pad at 1 m step moves 1 m",
               round(r["x_m"] - x_before, 2), 1.0)
     finally:
