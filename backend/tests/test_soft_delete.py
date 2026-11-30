@@ -18,7 +18,7 @@ Rules under test:
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 pytestmark = pytest.mark.anyio
 

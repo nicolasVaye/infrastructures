@@ -1,5 +1,5 @@
 """Worker package tests (D10): the worker is a pure API client — everything
-is exercised against an httpx MockTransport that mimics the central.
+is exercised against an httpx2 MockTransport that mimics the central.
 
 Covered: login/claim/result flow, the one-shot credentials wrapper, the
 scrubber, the git path (fetch pinned commit, lockfile policy, confined run,
@@ -12,7 +12,7 @@ import os
 import subprocess
 import time
 
-import httpx
+import httpx2
 import jwt
 import pytest
 
@@ -51,32 +51,32 @@ class FakeCentral:
         self.results: list[dict] = []
         self.credentials_calls: list[dict] = []
 
-    def handler(self, request: httpx.Request) -> httpx.Response:
+    def handler(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
         if path == "/auth/worker-login":
-            return httpx.Response(200, json={"access_token": "worker-jwt",
+            return httpx2.Response(200, json={"access_token": "worker-jwt",
                                               "expires_in": 900, "worker_id": 1})
         if path == "/workers/heartbeat":
-            return httpx.Response(200, json={"cancel_requested": []})
+            return httpx2.Response(200, json={"cancel_requested": []})
         if path == "/jobs/claim":
             claims, self.claims = self.claims, []
-            return httpx.Response(200, json=claims)
+            return httpx2.Response(200, json=claims)
         if path.endswith("/credentials"):
             self.credentials_calls.append(dict(request.headers))
-            return httpx.Response(200, json={
+            return httpx2.Response(200, json={
                 "job_id": 1,
                 "secrets": [{"id": i + 1, "name": n, "value": v}
                             for i, (n, v) in enumerate(self.secrets.items())],
                 "delivery_count": 1})
         if path.endswith("/result"):
             self.results.append(request.read().decode())
-            return httpx.Response(200, json={"id": 1, "status": "succeeded"})
-        return httpx.Response(404, json={"detail": path})
+            return httpx2.Response(200, json={"id": 1, "status": "succeeded"})
+        return httpx2.Response(404, json={"detail": path})
 
 
-def _client(central: FakeCentral) -> httpx.AsyncClient:
-    return httpx.AsyncClient(base_url="http://test",
-                             transport=httpx.MockTransport(central.handler))
+def _client(central: FakeCentral) -> httpx2.AsyncClient:
+    return httpx2.AsyncClient(base_url="http://test",
+                             transport=httpx2.MockTransport(central.handler))
 
 
 # -- scrubber + credentials wrapper -------------------------------------------

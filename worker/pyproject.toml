@@ -5,7 +5,7 @@ description = "Execution worker for the infrastructures platform: a pure API cli
 requires-python = ">=3.11"
 dependencies = [
     "infrastructures-shared",
-    "httpx>=0.29.0",
+    "httpx2>=2.16.2",
     "pyjwt>=2.15.1",   # decode the job JWT's exp for the wall-clock timeout
 ]
 
@@ -20,7 +20,7 @@ infrastructures-shared = { path = "../shared", editable = true }
 
 # CVE floors on TRANSITIVE deps (constraints, not direct imports):
 #   dnspython  <- email-validator (via shared)   CVE floor 2.9.2
-#   certifi    <- httpx                          CVE floor 2026.10.18
+#   certifi    <- httpx2                         CVE floor 2026.10.18
 [tool.uv]
 constraint-dependencies = [
     "dnspython>=2.9.2",

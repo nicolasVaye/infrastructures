@@ -3,7 +3,7 @@
 
 Times every read endpoint the UI pages load, with an authenticated login,
 and flags anything over the "perceived slowness" threshold. Pure stdlib
-(no httpx/requests) so it runs on any host with python3.
+(no httpx2/requests) so it runs on any host with python3.
 
 Usage:
   python3 scripts/perf_probe.py                 # backend on 127.0.0.1:8000

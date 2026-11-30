@@ -29,6 +29,10 @@ Test-writing pitfalls (learned the hard way, see AGENTS.md):
   chip shows a bare height label (``nU``) and no ``U<a>-<b>`` text.
 - NiceGUI re-emits events queued during a rebuild: give every click
   ~1.5-2.5 s to settle before probing the DOM.
+- Selectors: NEW code targets ``tid('name')`` = ``[data-testid="name"]``
+  (posed by frontend/app/ui_kit.py), NEVER a raw Quasar class (q-btn,
+  q-dialog...) — the Quasar-selector count is ratcheted by
+  frontend/app/tests/test_ui_conventions.py.
 """
 
 from __future__ import annotations
@@ -289,6 +293,20 @@ def free_spot(tok, room: dict, model: dict):
     if spot is None:
         raise AssertionError("no free spot in the room")
     return spot
+
+
+def tid(name: str) -> str:
+    """Playwright CSS selector for a ``data-testid`` posed via ``ui_kit``
+    (frontend/app/ui_kit.py): ``tid('nb-add')`` -> ``[data-testid="nb-add"]``.
+
+    Convention (enforced by frontend/app/tests/test_ui_conventions.py):
+    NEW e2e selectors use ``tid(...)`` — never raw Quasar classes
+    (q-btn, q-dialog...) which break at every NiceGUI/Quasar
+    upgrade. Files still using Quasar selectors are ratcheted
+    (LEGACY_E2E_Q_FILES); migrate them to ``tid()`` and remove them from
+    the list.
+    """
+    return f'[data-testid="{name}"]'
 
 
 def shot(locator, name: str) -> None:

@@ -17,7 +17,7 @@ import asyncio
 from types import TracebackType
 from typing import Any
 
-import httpx
+import httpx2
 
 from shared.enums import AuditAction, JobStatus
 from shared.models import (
@@ -41,10 +41,10 @@ class ApiError(RuntimeError):
 
 
 class AsyncClient:
-    """Async httpx client with JWT handling and automatic token refresh."""
+    """Async httpx2 client with JWT handling and automatic token refresh."""
 
     def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
-        self._http = httpx.AsyncClient(
+        self._http = httpx2.AsyncClient(
             base_url=base_url.rstrip('/'),
             timeout=timeout,
             headers={"Accept": "application/json"},

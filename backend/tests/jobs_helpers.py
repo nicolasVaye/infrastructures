@@ -8,7 +8,7 @@ trips ruff F811).
 
 from __future__ import annotations
 
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 
 def make_client(app, ip: str = "127.0.0.1") -> AsyncClient:

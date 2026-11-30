@@ -1,7 +1,7 @@
 """Typed API clients built on the shared DTOs.
 
 Two flavours:
-- :class:`AsyncClient`: httpx-based async client for external automations,
+- :class:`AsyncClient`: httpx2-based async client for external automations,
   scripts and services (shares nothing but the DTOs with the frontend).
 - :class:`SyncClient`: synchronous facade used by the NiceGUI frontend.
 """

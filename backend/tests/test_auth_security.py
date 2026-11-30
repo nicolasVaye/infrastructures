@@ -10,7 +10,7 @@ These are the regressions an attacker would benefit from most:
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 
 @pytest.fixture

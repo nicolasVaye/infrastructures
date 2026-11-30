@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from jobs_helpers import (audit_actions, claim_one, create_worker,
                          submit_job, worker_login)

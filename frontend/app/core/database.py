@@ -2,7 +2,7 @@
 
 The NiceGUI frontend is a pure REST client of the backend — it never touches
 the database directly. To keep the template's views untouched, ``get_session()``
-yields an :class:`ApiSession` (an httpx-backed client bound to the current
+yields an :class:`ApiSession` (an httpx2-backed client bound to the current
 user's JWTs) that the services consume with their original signatures:
 
     with get_session() as session:
@@ -121,9 +121,9 @@ def init_db() -> None:
     No local database anymore — just verify the backend is reachable and log
     the target. Fails soft: the login page shows the error if the API is down.
     """
-    import httpx
+    import httpx2
     try:
-        response = httpx.get(f'{BACKEND_URL}/health', timeout=5.0)
+        response = httpx2.get(f'{BACKEND_URL}/health', timeout=5.0)
         if response.status_code == 200:
             logger.info('Backend API reachable at %s', BACKEND_URL)
         else:

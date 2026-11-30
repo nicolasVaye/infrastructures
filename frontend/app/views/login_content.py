@@ -86,8 +86,8 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
         request.client.host if request.client else 'unknown'
     )
     # The browser's real User-Agent (this page request comes straight from
-    # the browser, not through httpx) — forwarded to the backend so the
-    # session record shows 'Chrome · Windows' instead of 'python-httpx'.
+    # the browser, not through httpx2) — forwarded to the backend so the
+    # session record shows 'Chrome · Windows' instead of 'python-httpx2'.
     browser_ua: str = request.headers.get('User-Agent', '')
 
     async def try_login() -> None:
@@ -244,7 +244,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
 
                 # External OIDC providers (e.g. Keycloak), managed by admins.
                 try:
-                    import httpx as _httpx
+                    import httpx2 as _httpx
                     _providers = (await _httpx.AsyncClient(timeout=5.0).get(
                         f"{api_client.BACKEND_URL}/auth/providers")).json()
                 except Exception:  # noqa: BLE001 — login must work if the API hiccups
@@ -254,7 +254,7 @@ async def login_page(request: Request, redirect_to: str = '/', reason: str = '')
                     ui.label(t('login.or_sign_in_with')).classes('text-xs text-muted w-full text-center')
                     for _p in _providers:
                         async def _oidc_login(idp_id: int = _p['id']) -> None:
-                            import httpx as _h
+                            import httpx2 as _h
                             try:
                                 async with _h.AsyncClient(base_url=api_client.BACKEND_URL, timeout=10.0) as c:
                                     r = await c.get(f'/auth/oidc/{idp_id}/authorize')

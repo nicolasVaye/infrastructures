@@ -59,7 +59,7 @@ async def _recent_login_failures(session, *, ip: str, username: str,
 def _user_agent(request: Request) -> str | None:
     """Real browser UA when the frontend forwards it (X-User-Agent), else the
     caller's own User-Agent. Without the forwarded header every session would
-    record the frontend's httpx UA ('python-httpx/…') instead of the browser."""
+    record the frontend's httpx2 UA ('python-httpx2/…') instead of the browser."""
     return request.headers.get("X-User-Agent") or request.headers.get("User-Agent")
 
 _INACTIVE_MESSAGE = "Account disabled"

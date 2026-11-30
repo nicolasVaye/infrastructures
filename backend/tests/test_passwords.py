@@ -15,7 +15,7 @@ The invariants an attacker (or a regression) would benefit from most:
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 from app.core import vault
 

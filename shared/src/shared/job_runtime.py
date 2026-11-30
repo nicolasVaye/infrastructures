@@ -21,7 +21,7 @@ import re
 from types import TracebackType
 from typing import Any
 
-import httpx
+import httpx2
 
 # -- log scrubbing (chantier 8) ------------------------------------------------
 
@@ -141,10 +141,10 @@ class job_credentials:
     The secrets live only in memory for the duration of the block; on exit
     every reference is dropped (P1/P5). A re-delivery inside the job_type's
     ``redelivery_window`` is allowed by the backend (D3); outside it the
-    endpoint refuses and this raises :class:`httpx.HTTPStatusError`.
+    endpoint refuses and this raises :class:`httpx2.HTTPStatusError`.
     """
 
-    def __init__(self, http: httpx.AsyncClient, *, job_id: int,
+    def __init__(self, http: httpx2.AsyncClient, *, job_id: int,
                  job_token: str, worker_token: str) -> None:
         self._http = http
         self._job_id = job_id

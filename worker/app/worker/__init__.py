@@ -1,6 +1,6 @@
 """Execution worker — a PURE API CLIENT of the central (D5/D10).
 
-``python -m app.worker`` — depends only on ``shared`` (+httpx/pyjwt): NO
+``python -m app.worker`` — depends only on ``shared`` (+httpx2/pyjwt): NO
 database driver, NO backend import. A compromised worker can never reach
 Postgres; everything goes through the authenticated API:
 
@@ -42,7 +42,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import httpx
+import httpx2
 import jwt
 
 from shared.job_runtime import JobCredentials, job_credentials
@@ -107,7 +107,7 @@ async def cleanup_sessions(job: dict, params: dict[str, Any]) -> dict[str, Any]:
     """Nightly purge — the worker has NO DB access (D5): the actual deletes
     happen central-side through POST /system/cleanup-sessions."""
     ctx = _CTX.get() or {}
-    http: httpx.AsyncClient = ctx["http"]
+    http: httpx2.AsyncClient = ctx["http"]
     headers = {"Authorization": f"Bearer {ctx['worker_token']}"}
     resp = await http.post("/system/cleanup-sessions", headers=headers,
                            json={"keep_days": int(params.get("keep_days", 7))})
@@ -348,7 +348,7 @@ async def _run_confined(workdir: str, entrypoint: str, env: dict,
     return rc, out, truncated
 
 
-async def _run_git_job(http: httpx.AsyncClient, claim: dict,
+async def _run_git_job(http: httpx2.AsyncClient, claim: dict,
                        worker_token: str) -> tuple[str, dict | None, str | None, str | None, bool]:
     """Fetch the pinned sources, verify, install from the lockfile, run
     confined. Returns (status, result, error, log, log_truncated)."""
@@ -421,7 +421,7 @@ def _job_timeout(job_token: str, default: float = 900.0) -> float:
 
 # --- job execution ---------------------------------------------------------------
 
-async def run_job(http: httpx.AsyncClient, claim: dict, worker_token: str) -> None:
+async def run_job(http: httpx2.AsyncClient, claim: dict, worker_token: str) -> None:
     """Execute one claimed job and report the scrubbed result."""
     job = claim["job"]
     status, result, error, log, truncated = "failed", None, None, None, False
@@ -498,7 +498,7 @@ class _NeedRelogin(Exception):
 
 # --- main loops -------------------------------------------------------------------
 
-async def _login(http: httpx.AsyncClient) -> str:
+async def _login(http: httpx2.AsyncClient) -> str:
     resp = await http.post("/auth/worker-login",
                            json={"name": WORKER_NAME, "api_key": WORKER_API_KEY})
     resp.raise_for_status()
@@ -508,7 +508,7 @@ async def _login(http: httpx.AsyncClient) -> str:
     return data["access_token"]
 
 
-async def _heartbeat_loop(http: httpx.AsyncClient, get_token: Callable[[], str],
+async def _heartbeat_loop(http: httpx2.AsyncClient, get_token: Callable[[], str],
                           relogin: Callable[[], Awaitable[str]]) -> None:
     """Every HEARTBEAT_INTERVAL seconds: refresh last_seen + job leases and
     pull the cooperative-cancel flags (P5 — no SSE needed). Best-effort: a
@@ -528,7 +528,7 @@ async def _heartbeat_loop(http: httpx.AsyncClient, get_token: Callable[[], str],
             logger.debug("heartbeat failed (central down?): %s", exc)
 
 
-async def _claim_loop(http: httpx.AsyncClient, get_token: Callable[[], str],
+async def _claim_loop(http: httpx2.AsyncClient, get_token: Callable[[], str],
                       relogin: Callable[[], Awaitable[str]]) -> None:
     """Poll POST /jobs/claim; execute each claimed job concurrently."""
     running: set[asyncio.Task] = set()
@@ -563,8 +563,8 @@ async def main() -> None:
             "(create the worker in the admin UI — the api_key is shown once).")
     logger.info("Worker starting: name=%r backend=%s handlers=%s",
                 WORKER_NAME, BACKEND_URL, ", ".join(_REGISTRY) or "none")
-    async with httpx.AsyncClient(base_url=BACKEND_URL,
-                                 timeout=httpx.Timeout(HTTP_TIMEOUT)) as http:
+    async with httpx2.AsyncClient(base_url=BACKEND_URL,
+                                 timeout=httpx2.Timeout(HTTP_TIMEOUT)) as http:
         token_box = {"token": ""}
 
         async def relogin() -> str:

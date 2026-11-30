@@ -1,6 +1,6 @@
 """Async helpers for the NiceGUI frontend: login, logout, heartbeat.
 
-NiceGUI pages are async, so these use httpx.AsyncClient directly. The rest of
+NiceGUI pages are async, so these use httpx2.AsyncClient directly. The rest of
 the template's views use the synchronous facade (``core.database.get_session``),
 which is fine for quick CRUD calls.
 """
@@ -11,7 +11,7 @@ import asyncio
 import logging
 import os
 
-import httpx
+import httpx2
 from nicegui import app, ui
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ async def login(username: str, password: str, *, client_ip: str | None = None,
     Returns the ``/auth/me`` payload (user info). Raises AuthenticationError
     with a user-facing message on failure.
     """
-    async with httpx.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
+    async with httpx2.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
         response = await client.post(
             '/auth/login',
             json={'username': username, 'password': password},
@@ -87,7 +87,7 @@ async def logout() -> None:
     access = app.storage.user.get('access_token')
     if access:
         try:
-            async with httpx.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
+            async with httpx2.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
                 await client.post('/auth/logout', headers={'Authorization': f'Bearer {access}'})
         except Exception as exc:  # noqa: BLE001 — logout must always succeed locally
             logger.warning('Backend logout failed: %s', exc)
@@ -155,7 +155,7 @@ async def track_activity(path: str) -> None:
     if not token:
         return
     try:
-        async with httpx.AsyncClient(base_url=BACKEND_URL, timeout=5.0) as client:
+        async with httpx2.AsyncClient(base_url=BACKEND_URL, timeout=5.0) as client:
             await client.post('/activity', json={'path': path},
                               headers={'Authorization': f'Bearer {token}'})
     except Exception:  # noqa: BLE001 — diagnostics only, never a UX error
@@ -191,7 +191,7 @@ async def heartbeat() -> None:
             await _handle_session_revoked()
         return
     try:
-        async with httpx.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
+        async with httpx2.AsyncClient(base_url=BACKEND_URL, timeout=10.0) as client:
             response = await client.put(
                 '/auth/heartbeat',
                 json={'client': 'web'},

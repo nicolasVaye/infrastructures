@@ -13,7 +13,7 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "pyjwt>=2.15.1",
     "cryptography>=50.0.2",   # RS256/ES256 OIDC ID token verification (Keycloak signs RS256)
-    "httpx>=0.29.0",
+    "httpx2>=2.16.2",
     "apscheduler>=3.11.3",
     "croniter>=7.0.0",
     # Versioned schema migrations (see migrations/ + app.bootstrap).
@@ -30,7 +30,7 @@ infrastructures-shared = { path = "../shared", editable = true }
 
 # CVE floors on TRANSITIVE deps (not direct imports — constraints, not deps):
 #   dnspython          <- email-validator (via shared)   CVE floor 2.9.2
-#   certifi            <- httpx                          CVE floor 2026.10.18
+#   certifi            <- httpx2                         CVE floor 2026.10.18
 #   opentelemetry-api  <- fastapi                        CVE floor 1.45.2
 [tool.uv]
 constraint-dependencies = [

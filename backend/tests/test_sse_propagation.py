@@ -10,7 +10,7 @@ source (GET /audit) must contain the rows those actions write. If an event
 type changes or an endpoint stops notifying, an admin's open /settings
 stops updating — this is the regression test for exactly that.
 
-Note on transport: httpx's ASGITransport buffers the whole ASGI response
+Note on transport: httpx2's ASGITransport buffers the whole ASGI response
 (it awaits the app to completion), so GET /events cannot be streamed in
 tests. Subscribing to events._subscribers tests the endpoint → notify_event
 → _fanout → subscriber chain end to end; the SSE wire format, replay and
@@ -28,7 +28,7 @@ import asyncio
 import json
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 import app.events as events
 

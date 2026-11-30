@@ -7,13 +7,13 @@ polling or high-volume automations should use :class:`AsyncClient` instead.
 
 from __future__ import annotations
 
-import httpx
+import httpx2
 
 from shared.client.async_client import ApiError
 
 
 class SyncClient:
-    """Synchronous httpx client with JWT handling and automatic refresh.
+    """Synchronous httpx2 client with JWT handling and automatic refresh.
 
     Every call is TIMED and logged (``perf`` logger, INFO): one line per
     REST request with its duration lets `docker compose logs frontend |
@@ -25,7 +25,7 @@ class SyncClient:
     SLOW_MS = 200.0
 
     def __init__(self, base_url: str, *, timeout: float = 30.0) -> None:
-        self._http = httpx.Client(
+        self._http = httpx2.Client(
             base_url=base_url.rstrip('/'),
             timeout=timeout,
             headers={"Accept": "application/json"},
@@ -74,7 +74,7 @@ class SyncClient:
     def get(self, path: str, **kwargs):
         return self.request("GET", path, **kwargs)
 
-    def get_raw(self, path: str, **kwargs) -> httpx.Response:
+    def get_raw(self, path: str, **kwargs) -> httpx2.Response:
         """GET returning the raw response (binary payloads: avatars, logos).
 
         Same auth/refresh handling as :meth:`request`, but the body is NOT

@@ -21,6 +21,7 @@ import io
 
 from nicegui import ui
 
+import ui_kit
 from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import notify
@@ -250,18 +251,18 @@ def content() -> None:
             if state['selected']:
                 ui.label(t('nb.selected').format(n=len(state['selected']))) \
                     .classes('badge badge-info')
-                ui.button(t('nb.export'), icon='download',
+                ui_kit.button(t('nb.export'), icon='download', testid='nb-export-sel',
                           on_click=lambda: _export(
                               [r for r in _filtered()
                                if r['id'] in state['selected']])) \
                     .props('outline no-caps')
                 if admin:
-                    ui.button(t('dcim.delete'), icon='delete', color='negative',
+                    ui_kit.button(t('dcim.delete'), icon='delete', color='negative', testid='nb-delete-sel',
                               on_click=_delete_selected).props('outline no-caps')
-            ui.button(t('nb.export'), icon='file_download',
+            ui_kit.button(t('nb.export'), icon='file_download', testid='nb-export',
                       on_click=lambda: _export(_filtered())).props('outline no-caps')
             if admin:
-                ui.button(t('dcim.device.add'), icon='add',
+                ui_kit.button(t('dcim.device.add'), icon='add', testid='nb-add',
                           on_click=lambda: _add_dialog()) \
                     .props('no-caps').classes('button button-primary')
 
@@ -335,7 +336,7 @@ def content() -> None:
                                  state['page'] * state['per_page']]
                 by_field['id']['all_selected'] = bool(page_rows) and all(
                     r['selected'] for r in page_rows)
-                with ui.table(columns=columns, rows=page_rows, row_key='id',
+                with ui_kit.table(columns=columns, rows=page_rows, row_key='id', testid='nb-table',
                               pagination={'rowsPerPage': 0}) \
                         .classes('w-full dcim-table nb-table') as tbl:
                     for col in columns:
@@ -374,16 +375,16 @@ def content() -> None:
                     ui.label(t('nb.showing').format(a=a, b=b, n=n)) \
                         .classes('text-sm text-muted')
                     ui.space()
-                    ui.button(icon='chevron_left',
+                    ui_kit.button(icon='chevron_left', testid='nb-prev',
                               on_click=lambda: (state.update(
                                   page=max(1, state['page'] - 1)), _refresh_all())) \
                         .props('flat dense round :disable="%s"' % (state['page'] <= 1))
                     ui.label(f"{state['page']} / {pages}").classes('text-sm')
-                    ui.button(icon='chevron_right',
+                    ui_kit.button(icon='chevron_right', testid='nb-next',
                               on_click=lambda: (state.update(
                                   page=min(pages, state['page'] + 1)), _refresh_all())) \
                         .props('flat dense round :disable="%s"' % (state['page'] >= pages))
-                    ui.select({p: str(p) for p in _PER_PAGE_OPTIONS},
+                    ui_kit.select({p: str(p) for p in _PER_PAGE_OPTIONS}, testid='nb-per-page',
                               value=state['per_page'],
                               label=t('nb.per_page')) \
                         .props('dense outlined').classes('min-w-[110px]') \
@@ -394,39 +395,39 @@ def content() -> None:
             pager()
 
         # -- filters panel (right, NetBox-style) --------------------------------
-        with ui.card().classes('w-[300px] flex-shrink-0 p-4'):
+        with ui_kit.card().classes('w-[300px] flex-shrink-0 p-4'):
             ui.label(t('nb.filters')).classes('text-lg text-weight-bold mb-2')
-            search = ui.input(t('nb.search'), value=state['q']) \
+            search = ui_kit.input(t('nb.search'), value=state['q'], testid='nb-search') \
                 .props('dense outlined clearable').classes('w-full mb-2')
             search.on('change', lambda: (state.update(q=search.value or '', page=1),
                                          _refresh_all()))
-            site_sel = ui.select(
+            site_sel = ui_kit.select(
                 {None: t('dcim.all'), **{s['id']: s['name'] for s in sites}},
-                value=state['f_site'], label=t('dcim.col.site')) \
+                value=state['f_site'], testid='nb-filter-site', label=t('dcim.col.site')) \
                 .props('dense outlined').classes('w-full mb-2')
-            room_sel = ui.select(
+            room_sel = ui_kit.select(
                 {None: t('dcim.all'), **{r['id']: r['name'] for r in rooms}},
-                value=state['f_room'], label=t('dcim.col.room')) \
+                value=state['f_room'], testid='nb-filter-room', label=t('dcim.col.room')) \
                 .props('dense outlined').classes('w-full mb-2')
-            rack_sel = ui.select(
+            rack_sel = ui_kit.select(
                 {None: t('dcim.all'), **{r['id']: r['name'] for r in racks}},
-                value=state['f_rack'], label=t('dcim.col.rack')) \
+                value=state['f_rack'], testid='nb-filter-rack', label=t('dcim.col.rack')) \
                 .props('dense outlined').classes('w-full mb-2')
-            status_sel = ui.select(
+            status_sel = ui_kit.select(
                 {None: t('dcim.all'),
                  **{s: s for s in ('active', 'stock', 'maintenance',
                                    'decommissioned')}},
-                value=state['f_status'], label=t('dcim.col.status')) \
+                value=state['f_status'], testid='nb-filter-status', label=t('dcim.col.status')) \
                 .props('dense outlined').classes('w-full mb-2')
-            cat_sel = ui.select(
+            cat_sel = ui_kit.select(
                 {None: t('dcim.all'), **{k: t(v[0]) for k, v in _CATEGORIES.items()}},
-                value=state['f_cat'], label=t('dcim.col.category')) \
+                value=state['f_cat'], testid='nb-filter-cat', label=t('dcim.col.category')) \
                 .props('dense outlined').classes('w-full mb-2')
-            owner_sel = ui.select(
+            owner_sel = ui_kit.select(
                 {None: t('dcim.all'),
                  'operator': t('dcim.owner.operator'),
                  'tenant': t('dcim.owner.tenant')},
-                value=state['f_owner'], label=t('dcim.col.owner')) \
+                value=state['f_owner'], testid='nb-filter-owner', label=t('dcim.col.owner')) \
                 .props('dense outlined').classes('w-full mb-3')
 
             def _apply(e=None) -> None:
@@ -438,7 +439,7 @@ def content() -> None:
             for sel in (site_sel, room_sel, rack_sel, status_sel, cat_sel, owner_sel):
                 sel.on_value_change(_apply)
             with ui.row().classes('w-full gap-2'):
-                ui.button(t('nb.apply'), on_click=_apply).props('no-caps') \
+                ui_kit.button(t('nb.apply'), on_click=_apply, testid='nb-apply').props('no-caps') \
                     .classes('button button-primary flex-grow')
 
                 def _clear() -> None:
@@ -453,7 +454,7 @@ def content() -> None:
                     owner_sel.set_value(None)
                     _refresh_all()
 
-                ui.button(t('nb.clear'), on_click=_clear).props('outline no-caps')
+                ui_kit.button(t('nb.clear'), on_click=_clear, testid='nb-clear').props('outline no-caps')
 
     # Fallback poll (SSE bumps the dcim counters on the main DCIM pages; this
     # standalone comparison page just polls).
@@ -495,7 +496,7 @@ def detail(device_id: int) -> None:
     if not d:
         page_header(t('nav.dcim_devices'), t('nb.subtitle'))
         with ui.row().classes('items-center gap-2'):
-            ui.button(icon='arrow_back', on_click=_back).props('flat round') \
+            ui_kit.button(icon='arrow_back', on_click=_back, testid='nb-back').props('flat round') \
                 .tooltip(t('nb.back'))
             ui.label(t('nb.not_found')).classes('text-lg text-negative')
         return
@@ -589,24 +590,24 @@ def detail(device_id: int) -> None:
 
     # -- header: back link + title + status badge + actions (NetBox style) --
     with ui.row().classes('w-full items-center gap-2 mt-0 mb-3'):
-        ui.button(icon='arrow_back', on_click=_back).props('flat round') \
+        ui_kit.button(icon='arrow_back', on_click=_back, testid='nb-back').props('flat round') \
             .tooltip(t('nb.back'))
-        ui.icon(cat_icon).classes('text-2xl text-muted')
+        ui_kit.icon(cat_icon).classes('text-2xl text-muted')
         ui.label(label).classes('page-title')
         ui.element('span').classes(
             f"badge {_STATUS_BADGE.get(d['status'], 'badge-default')}") \
             .add_slot('default', d['status'])
         ui.space()
         if admin:
-            ui.button(icon='edit', on_click=_edit_dialog).props('flat round') \
+            ui_kit.button(icon='edit', on_click=_edit_dialog, testid='nb-edit').props('flat round') \
                 .tooltip(t('dcim.device.edit'))
-            ui.button(icon='delete', color='negative', on_click=_delete) \
+            ui_kit.button(icon='delete', color='negative', on_click=_delete, testid='nb-delete') \
                 .props('flat round').tooltip(t('dcim.delete'))
     ui.element('div').classes('divider mb-4')
 
     with ui.row().classes('w-full items-start gap-4 no-wrap'):
         # -- main attribute panel -------------------------------------------
-        with ui.card().classes('flex-grow min-w-0 p-4'):
+        with ui_kit.card().classes('flex-grow min-w-0 p-4'):
             ui.label(t('nb.main')).classes('section-title mb-2')
 
             def _kv(k: str, v) -> None:
@@ -642,7 +643,7 @@ def detail(device_id: int) -> None:
 
         # -- side column: model images + attachments --------------------------
         with ui.column().classes('w-[340px] flex-shrink-0 gap-4'):
-            with ui.card().classes('w-full p-4'):
+            with ui_kit.card().classes('w-full p-4'):
                 ui.label(t('nb.images')).classes('section-title mb-2')
                 model_atts = _fetch('/dcim/attachments', params={
                     'entity_type': 'device_model',
@@ -672,7 +673,7 @@ def detail(device_id: int) -> None:
                 if not shown:
                     ui.label(t('nb.no_image')).classes('text-sm text-muted')
 
-            with ui.card().classes('w-full p-4'):
+            with ui_kit.card().classes('w-full p-4'):
                 ui.label(t('nb.attachments')).classes('section-title mb-2')
                 datts = _fetch('/dcim/attachments', params={
                     'entity_type': 'device', 'entity_id': d['id']}) or []
@@ -681,7 +682,7 @@ def detail(device_id: int) -> None:
                 for a in datts:
                     with ui.row().classes('w-full items-center justify-between'):
                         ui.label(f"{a['kind']} — {a['filename']}").classes('text-sm')
-                        ui.button(icon='download',
+                        ui_kit.button(icon='download', testid='nb-dl',
                                   on_click=lambda aid=a['id']: ui.download(
                                       f'/dcim-attachment/{aid}')) \
                             .props('flat dense round') \

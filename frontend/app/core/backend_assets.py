@@ -17,7 +17,7 @@ from __future__ import annotations
 import base64
 import time
 
-import httpx
+import httpx2
 
 from core.database import BACKEND_URL
 
@@ -38,7 +38,7 @@ def backend_asset(path: str) -> tuple[bytes, str] | None:
     if hit is not None and now - hit[0] < _TTL_SECONDS:
         return hit[1]
     try:
-        r = httpx.get(f'{BACKEND_URL}{path}', timeout=5.0)
+        r = httpx2.get(f'{BACKEND_URL}{path}', timeout=5.0)
     except Exception:  # noqa: BLE001 — backend down: caller uses the fallback
         value = None
     else:
@@ -52,7 +52,7 @@ def invalidate() -> None:
     _cache.clear()
 
 
-def _decode(r: httpx.Response) -> tuple[bytes, str] | None:
+def _decode(r: httpx2.Response) -> tuple[bytes, str] | None:
     if r.status_code != 200:
         return None
     if (r.headers.get('content-type') or '').startswith('application/json'):

@@ -29,7 +29,7 @@ import logging
 import os
 import time
 
-import httpx
+import httpx2
 
 logger = logging.getLogger(__name__)
 
@@ -40,11 +40,11 @@ RECONNECT_DELAY = 2.0
 # dead connection (proxy hiccup, backend restart, token expiry mid-stream…)
 # then raises ReadTimeout instead of hanging forever — the loop reconnects
 # and the tab keeps receiving live events.
-_STREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=45.0, write=10.0, pool=10.0)
+_STREAM_TIMEOUT = httpx2.Timeout(connect=10.0, read=45.0, write=10.0, pool=10.0)
 
 # Watchdog: hard upper bound between two chunks. Keepalives arrive every
 # 15s, so a silent gap > WATCHDOG seconds means the pipe is dead even if
-# httpx's own read-timeout never fires (observed in production: the stream
+# httpx2's own read-timeout never fires (observed in production: the stream
 # delivers the first frame and then nothing, without any exception). The
 # watchdog forces a disconnect → reconnect → Last-Event-ID replay instead
 # of waiting forever on a zombie connection.
@@ -200,7 +200,7 @@ async def _stream_loop(queue: asyncio.Queue, user_storage, state: dict) -> None:
             headers = {'Authorization': f'Bearer {token}'}
             if state.get('last_seq'):
                 headers['Last-Event-ID'] = str(state['last_seq'])
-            async with httpx.AsyncClient(base_url=backend, timeout=_STREAM_TIMEOUT) as client:
+            async with httpx2.AsyncClient(base_url=backend, timeout=_STREAM_TIMEOUT) as client:
                 async with client.stream(
                     'GET', '/events',
                     headers=headers,
@@ -224,7 +224,7 @@ async def _stream_loop(queue: asyncio.Queue, user_storage, state: dict) -> None:
                     aiter = response.aiter_bytes()
                     while True:
                         # Manual anext + wait_for: a guaranteed watchdog on
-                        # top of httpx's read-timeout, which can silently
+                        # top of httpx2's read-timeout, which can silently
                         # never fire on a half-open connection.
                         try:
                             chunk = await asyncio.wait_for(

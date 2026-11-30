@@ -5,7 +5,7 @@ description = "Shared DTOs, enums and API clients for the infrastructures monore
 requires-python = ">=3.11"
 dependencies = [
     "pydantic>=2.7",
-    "httpx>=0.27",
+    "httpx2>=2.16.2",
     "email-validator>=2.1",
     "pyyaml>=6.0",          # devicetype-library YAML parsing (shared.devicetype)
 ]

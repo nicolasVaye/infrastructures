@@ -12,6 +12,7 @@ dependencies = [
     "python-socketio>=5.18.1",
     "qrcode>=8.2",
     "sqlalchemy>=2.1.9",
+    "httpx2>=2.16.2",        # direct imports in services/ + core/ (SSE, OIDC, API client)
 ]
 
 [project.optional-dependencies]
@@ -22,7 +23,7 @@ infrastructures-shared = { path = "../shared", editable = true }
 
 # CVE floors on TRANSITIVE deps (constraints, not direct imports):
 #   dnspython  <- email-validator (via shared)   CVE floor 2.9.2
-#   certifi    <- httpx                          CVE floor 2026.10.18
+#   certifi    <- httpx2                         CVE floor 2026.10.18
 [tool.uv]
 constraint-dependencies = [
     "dnspython>=2.9.2",

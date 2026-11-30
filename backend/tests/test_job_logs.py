@@ -8,7 +8,7 @@ secret-laden payloads, as a compromised worker would.
 
 from __future__ import annotations
 
-from httpx import AsyncClient
+from httpx2 import AsyncClient
 
 from jobs_helpers import (claim_one, create_worker, submit_job,
                          worker_login)

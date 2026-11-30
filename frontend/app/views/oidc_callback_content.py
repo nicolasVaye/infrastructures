@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 
-import httpx
+import httpx2
 from fastapi import Request
 from nicegui import app, ui
 
@@ -43,7 +43,7 @@ async def oidc_callback(request: Request, code: str = '', state: str = '',
         ui.label('Finishing sign-in with your identity provider…').classes('text-muted')
 
         try:
-            async with httpx.AsyncClient(base_url=BACKEND_URL, timeout=15.0) as client:
+            async with httpx2.AsyncClient(base_url=BACKEND_URL, timeout=15.0) as client:
                 response = await client.post(
                     f'/auth/oidc/{idp}/callback',
                     json={'code': code, 'state': state},

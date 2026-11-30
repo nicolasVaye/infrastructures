@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 
 @pytest.fixture
@@ -25,7 +25,7 @@ async def client(tmp_path, monkeypatch):
     db._engine = None
     db._session_factory = None
 
-    # httpx ASGITransport does NOT run the app lifespan, so the schema and
+    # httpx2 ASGITransport does NOT run the app lifespan, so the schema and
     # the seed admin are created here exactly like startup does.
     from app.bootstrap import ensure_schema
     await ensure_schema()

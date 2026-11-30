@@ -8,7 +8,7 @@ logins from providers like Keycloak:
     3. exchange the authorization code for tokens (token endpoint)
     4. verify the ID token against the provider JWKS
 
-Only ``httpx`` and ``pyjwt`` are used — no extra dependency. Discovery
+Only ``httpx2`` and ``pyjwt`` are used — no extra dependency. Discovery
 documents and JWKS are cached per issuer for ``_CACHE_TTL_SECONDS``.
 """
 
@@ -18,7 +18,7 @@ import time
 import uuid
 from typing import Any
 
-import httpx
+import httpx2
 import jwt
 from fastapi import HTTPException, status
 from jwt import PyJWK
@@ -43,9 +43,9 @@ async def discover(issuer_url: str) -> dict:
         return cached
     well_known = issuer_url.rstrip("/") + "/.well-known/openid-configuration"
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx2.AsyncClient(timeout=10.0) as client:
             response = await client.get(well_known)
-    except httpx.HTTPError as exc:
+    except httpx2.HTTPError as exc:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             f"Identity provider unreachable at {well_known}: {exc!r}",
@@ -69,7 +69,7 @@ async def jwks(issuer_url: str) -> list[dict]:
     jwks_uri = document.get("jwks_uri")
     if not jwks_uri:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Provider discovery has no jwks_uri")
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx2.AsyncClient(timeout=10.0) as client:
         response = await client.get(jwks_uri)
     if response.status_code != 200:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"JWKS fetch failed (HTTP {response.status_code})")
@@ -93,7 +93,7 @@ def build_authorize_url(
     }
     # Keycloak accepts plain HTTP dev setups; production should use PKCE +
     # confidential clients. The client secret stays server-side (token exchange).
-    return f"{endpoint}?{httpx.QueryParams(params)}"
+    return f"{endpoint}?{httpx2.QueryParams(params)}"
 
 
 async def exchange_code(
@@ -103,7 +103,7 @@ async def exchange_code(
     endpoint = document.get("token_endpoint")
     if not endpoint:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Provider has no token_endpoint")
-    async with httpx.AsyncClient(timeout=10.0) as client:
+    async with httpx2.AsyncClient(timeout=10.0) as client:
         response = await client.post(
             endpoint,
             data={

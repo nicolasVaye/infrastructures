@@ -280,7 +280,7 @@ async def events(user: CurrentUser, request: Request) -> StreamingResponse:
     """SSE stream of change events (auth: Bearer, same as other endpoints).
 
     Standard SSE resumption: the client echoes the last received event id in
-    the ``Last-Event-ID`` header (httpx here, browsers do it natively) and
+    the ``Last-Event-ID`` header (httpx2 here, browsers do it natively) and
     the stream starts by replaying what was emitted during the disconnect.
     """
     last_id = None

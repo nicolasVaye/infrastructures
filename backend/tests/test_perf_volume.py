@@ -26,7 +26,7 @@ import time
 from datetime import timedelta
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx2 import ASGITransport, AsyncClient
 
 # -- seeded volumes (the "thousands of records" scenario) --------------------
 N_USERS = 450      # > 2 pages of 200 via the pagination loop
