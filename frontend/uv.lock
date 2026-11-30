@@ -2,6 +2,12 @@ version = 1
 revision = 5
 requires-python = ">=3.11"
 
+[manifest]
+constraints = [
+    { name = "certifi", specifier = ">=2026.10.18" },
+    { name = "dnspython", specifier = ">=2.9.2" },
+]
+
 [[package]]
 name = "aiofiles"
 version = "25.1.0"
@@ -603,12 +609,12 @@ dev = [
 requires-dist = [
     { name = "infrastructures-shared", editable = "../shared" },
     { name = "nicegui", extras = ["highcharts"], specifier = "==3.18.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=0.23" },
-    { name = "python-engineio", specifier = ">=4.10" },
-    { name = "python-socketio", specifier = ">=5.11" },
-    { name = "qrcode", specifier = ">=8" },
-    { name = "sqlalchemy", specifier = ">=2.0" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.2.0" },
+    { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.5.0" },
+    { name = "python-engineio", specifier = ">=4.15.1" },
+    { name = "python-socketio", specifier = ">=5.18.1" },
+    { name = "qrcode", specifier = ">=8.2" },
+    { name = "sqlalchemy", specifier = ">=2.1.9" },
 ]
 provides-extras = ["dev"]
 

@@ -8,17 +8,26 @@ dependencies = [
     "nicegui[highcharts]==3.18.0",
     # Pinned so the engineio/socketio caps raised for NiceGUI 3.x are always
     # installed (the old zauberzeug image did this with an ad-hoc pip upgrade).
-    "python-engineio>=4.10",
-    "python-socketio>=5.11",
-    "qrcode>=8",
-    "sqlalchemy>=2.0",
+    "python-engineio>=4.15.1",
+    "python-socketio>=5.18.1",
+    "qrcode>=8.2",
+    "sqlalchemy>=2.1.9",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+dev = ["pytest>=9.2.0", "pytest-asyncio>=1.5.0"]
 
 [tool.uv.sources]
 infrastructures-shared = { path = "../shared", editable = true }
+
+# CVE floors on TRANSITIVE deps (constraints, not direct imports):
+#   dnspython  <- email-validator (via shared)   CVE floor 2.9.2
+#   certifi    <- httpx                          CVE floor 2026.10.18
+[tool.uv]
+constraint-dependencies = [
+    "dnspython>=2.9.2",
+    "certifi>=2026.10.18",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
