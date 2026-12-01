@@ -82,7 +82,6 @@ LEGACY_E2E_Q_FILES = frozenset({
     "test_room_address_mismatch.py",
     "test_room_dialog_loading.py",
     "test_room_dims_required.py",
-    "test_room_kind_map_icon.py",
     "test_room_protection_panel.py",
     "test_sidebar.py",
     "test_sites_plan_mode.py",

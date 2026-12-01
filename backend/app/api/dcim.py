@@ -17,12 +17,13 @@ import asyncio
 import base64
 
 from fastapi import APIRouter, HTTPException, Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
 from sqlalchemy.orm import selectinload
 
-from app.core.db import (DeviceModelRecord, DeviceRecord, RackModelRecord,
-                         RackRecord, RoomRecord, SiteRecord, AttachmentRecord,
+from app.core.db import (DeviceModelRecord, DeviceRecord, PowerConnectionRecord,
+                         PowerFeedRecord, PowerPanelRecord, RackModelRecord,
+                         RackRecord, RoomRecord, RoomPowerSourceRecord, SiteRecord, AttachmentRecord,
                          StockRecord, as_utc, utcnow)
 from app.core.geocode import geocode_address
 from app.core.security import CurrentUser, DbSession, ElevatedAdmin
@@ -37,6 +38,11 @@ from shared.models.dcim import (
     DeviceModelUpdate,
     RoomCreate, RoomOut, RoomUpdate, SiteCreate, SiteOut, SiteUpdate,
     StockCreate, StockOut, StockUpdate,
+    PowerPanelCreate, PowerPanelOut, PowerPanelUpdate,
+    PowerFeedCreate, PowerFeedOut, PowerFeedUpdate,
+    PowerConnectionCreate, PowerConnectionOut,
+    RackPowerOut, RackPowerPduOut, RackFeedUtilization,
+    RoomPowerSourceCreate, RoomPowerSourceOut, RoomPowerSourceUpdate,
 )
 
 router = APIRouter(prefix="/dcim", tags=["dcim"])
@@ -678,6 +684,8 @@ async def delete_rack(rack_id: int, user: ElevatedAdmin, session: DbSession) -> 
                    "or another rack first.")
     name = rack.name
     kept = await _unrack_devices_of(session, [rack_id])
+    await session.execute(delete(PowerConnectionRecord).where(
+        PowerConnectionRecord.rack_id == rack_id))
     rack.deleted_at = utcnow()
     await record(session, AuditAction.DCIM_RACK_DELETED,
                  user_id=user.id, username=user.username, target=name,
@@ -695,7 +703,8 @@ async def rack_occupancy(rack_id: int, user: CurrentUser, session: DbSession) ->
         RackOccupancyU(device_id=d.id, hostname=d.hostname,
                        start=d.rack_position_start, end=d.rack_position_start + d.height_u - 1)
         for d in rack.devices
-        if d.rack_position_start is not None
+        # rear devices (PDUs) do NOT occupy U slots on the front elevation
+        if d.rack_position_start is not None and (d.face or "front") == "front"
     ]
     occupied.sort(key=lambda u: u.start)
     return RackOccupancyOut(rack_id=rack.id, u_size=rack.u_size, occupied=occupied)
@@ -718,6 +727,8 @@ async def _validate_placement(session, device_id: int | None, model_id: int,
         raise HTTPException(422, f"device does not fit: U{start}-{end} exceeds rack size ({rack.u_size}U)")
     query = select(DeviceRecord).where(
         DeviceRecord.rack_id == rack_id, DeviceRecord.rack_position_start.is_not(None),
+        # rear-mounted devices (PDUs) live on the other face: no U overlap
+        (DeviceRecord.face == "front") | (DeviceRecord.face.is_(None)),
     )
     for other in (await session.scalars(query)).all():
         if device_id is not None and other.id == device_id:
@@ -828,11 +839,17 @@ async def create_device(body: DeviceCreate, user: ElevatedAdmin, session: DbSess
     if model is None:
         raise HTTPException(404, "device model not found")
     _check_ownership(body.owner_type, body.owner_tenant_id)
+    if body.feed is not None and model.category != "pdu":
+        raise HTTPException(422, "feed is only valid on a PDU (category 'pdu')")
+    if body.side is not None and body.face != "rear":
+        raise HTTPException(422, "side is only valid on a rear-mounted device")
     if body.rack_id is not None:
-        if body.rack_position_start is None:
-            raise HTTPException(422, "rack_position_start required when racked")
-        await _validate_placement(session, None, body.device_model_id,
-                                  body.rack_id, body.rack_position_start)
+        if body.face == "front":
+            if body.rack_position_start is None:
+                raise HTTPException(422, "rack_position_start required when racked")
+            await _validate_placement(session, None, body.device_model_id,
+                                      body.rack_id, body.rack_position_start)
+        # rear devices (0U PDUs with a side) need no U position
         if body.stock_id is not None:
             # same-site rule, then racking wins: the device leaves its stock
             await _check_stock_site(session, body.stock_id, body.rack_id)
@@ -882,9 +899,15 @@ async def update_device(device_id: int, body: DeviceUpdate, user: ElevatedAdmin,
     data = body.model_dump(exclude_unset=True)
     if "owner_type" in data:
         _check_ownership(data["owner_type"], data.get("owner_tenant_id", device.owner_tenant_id))
+    face = data.get("face", device.face or "front")
+    if "feed" in data and data["feed"] is not None \
+            and device.device_model.category != "pdu":
+        raise HTTPException(422, "feed is only valid on a PDU (category 'pdu')")
+    if "side" in data and data["side"] is not None and face != "rear":
+        raise HTTPException(422, "side is only valid on a rear-mounted device")
     rack_id = data.get("rack_id", device.rack_id)
     start = data.get("rack_position_start", device.rack_position_start)
-    if rack_id is not None:
+    if rack_id is not None and face == "front":
         if start is None:
             raise HTTPException(422, "rack_position_start required when racked")
         await _validate_placement(session, device.id, device.device_model_id, rack_id, start)
@@ -923,6 +946,11 @@ async def delete_device(device_id: int, user: ElevatedAdmin, session: DbSession)
     if device is None:
         raise HTTPException(404, "device not found")
     label = device.hostname or device.serial or f"device:{device.id}"
+    # power links are pure edges: hard-delete them (a soft-deleted device
+    # must not keep dangling cables on the rear view)
+    await session.execute(delete(PowerConnectionRecord).where(
+        (PowerConnectionRecord.device_id == device_id)
+        | (PowerConnectionRecord.pdu_id == device_id)))
     device.deleted_at = utcnow()
     await record(session, AuditAction.DCIM_DEVICE_DELETED,
                  user_id=user.id, username=user.username, target=label)
@@ -1029,6 +1057,450 @@ async def restore_stock(stock_id: int, user: ElevatedAdmin, session: DbSession) 
     await record(session, AuditAction.DCIM_STOCK_RESTORED,
                  user_id=user.id, username=user.username, target=stock.name)
     await _notify(session, "stock")
+    await session.commit()
+    return Response(status_code=204)
+
+
+# -- power: panels, feeds, connections (NetBox-lite) ---------------------------
+# PowerPanel -> PowerFeed (per rack, side A/B) -> PDU (rear device) ->
+# power_connections edges (outlet -> PSU). Cables are shortcut to edges:
+# the path device->PDU->feed->panel is a single join.
+
+
+@router.get("/power-panels", response_model=list[PowerPanelOut])
+async def list_power_panels(user: CurrentUser, session: DbSession,
+                            site_id: int | None = None) -> list[PowerPanelRecord]:
+    query = select(PowerPanelRecord).order_by(PowerPanelRecord.id)
+    if site_id is not None:
+        query = query.where(PowerPanelRecord.site_id == site_id)
+    return list((await session.scalars(query)).all())
+
+
+@router.post("/power-panels", response_model=PowerPanelOut, status_code=201)
+async def create_power_panel(body: PowerPanelCreate, user: ElevatedAdmin,
+                             session: DbSession) -> PowerPanelRecord:
+    if await session.get(SiteRecord, body.site_id) is None:
+        raise HTTPException(404, "site not found")
+    panel = PowerPanelRecord(**body.model_dump())
+    session.add(panel)
+    await session.flush()
+    await record(session, AuditAction.DCIM_PANEL_CREATED,
+                 user_id=user.id, username=user.username, target=panel.name)
+    await _notify(session, "power")
+    await session.commit()
+    return panel
+
+
+@router.patch("/power-panels/{panel_id}", response_model=PowerPanelOut)
+async def update_power_panel(panel_id: int, body: PowerPanelUpdate,
+                             user: ElevatedAdmin, session: DbSession) -> PowerPanelRecord:
+    panel = await session.get(PowerPanelRecord, panel_id)
+    if panel is None:
+        raise HTTPException(404, "power panel not found")
+    data = body.model_dump(exclude_unset=True)
+    if "site_id" in data and data["site_id"] is not None \
+            and await session.get(SiteRecord, data["site_id"]) is None:
+        raise HTTPException(404, "site not found")
+    for key, value in data.items():
+        setattr(panel, key, value)
+    await record(session, AuditAction.DCIM_PANEL_UPDATED,
+                 user_id=user.id, username=user.username, target=panel.name)
+    await _notify(session, "power")
+    await session.commit()
+    return panel
+
+
+@router.delete("/power-panels/{panel_id}", status_code=204)
+async def delete_power_panel(panel_id: int, user: ElevatedAdmin,
+                             session: DbSession) -> Response:
+    panel = await session.get(PowerPanelRecord, panel_id)
+    if panel is None:
+        raise HTTPException(404, "power panel not found")
+    n = await session.scalar(
+        select(func.count()).select_from(PowerFeedRecord)
+        .where(PowerFeedRecord.panel_id == panel_id)) or 0
+    if n:
+        raise HTTPException(409, f"Panel '{panel.name}' still has {n} feed(s) — "
+                                 "delete them first.")
+    name = panel.name
+    panel.deleted_at = utcnow()
+    await record(session, AuditAction.DCIM_PANEL_DELETED,
+                 user_id=user.id, username=user.username, target=name)
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/power-panels/{panel_id}/restore", status_code=204)
+async def restore_power_panel(panel_id: int, user: ElevatedAdmin,
+                              session: DbSession) -> Response:
+    got = await _restore_one(session, PowerPanelRecord, panel_id, "power panel")
+    if got is None:
+        return Response(status_code=204)
+    panel, _ts = got
+    await record(session, AuditAction.DCIM_PANEL_RESTORED,
+                 user_id=user.id, username=user.username, target=panel.name)
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/power-feeds", response_model=list[PowerFeedOut])
+async def list_power_feeds(user: CurrentUser, session: DbSession,
+                           rack_id: int | None = None,
+                           panel_id: int | None = None) -> list[PowerFeedRecord]:
+    query = select(PowerFeedRecord).options(
+        selectinload(PowerFeedRecord.panel)).order_by(PowerFeedRecord.id)
+    if rack_id is not None:
+        query = query.where(PowerFeedRecord.rack_id == rack_id)
+    if panel_id is not None:
+        query = query.where(PowerFeedRecord.panel_id == panel_id)
+    return list((await session.scalars(query)).all())
+
+
+async def _check_feed_unique_side(session, rack_id: int, side: str,
+                                  exclude_id: int | None = None) -> None:
+    query = select(PowerFeedRecord).where(PowerFeedRecord.rack_id == rack_id,
+                                          PowerFeedRecord.side == side)
+    if exclude_id is not None:
+        query = query.where(PowerFeedRecord.id != exclude_id)
+    if (await session.scalars(query)).first() is not None:
+        raise HTTPException(409, f"Rack already has a feed on side '{side}'")
+
+
+@router.post("/power-feeds", response_model=PowerFeedOut, status_code=201)
+async def create_power_feed(body: PowerFeedCreate, user: ElevatedAdmin,
+                            session: DbSession) -> PowerFeedRecord:
+    if await session.get(PowerPanelRecord, body.panel_id) is None:
+        raise HTTPException(404, "power panel not found")
+    await _get_rack(session, body.rack_id)  # 404 when unknown
+    await _check_feed_unique_side(session, body.rack_id, body.side)
+    feed = PowerFeedRecord(**body.model_dump())
+    session.add(feed)
+    await session.flush()
+    await record(session, AuditAction.DCIM_FEED_CREATED,
+                 user_id=user.id, username=user.username,
+                 target=f"rack:{body.rack_id} side {body.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return feed
+
+
+@router.patch("/power-feeds/{feed_id}", response_model=PowerFeedOut)
+async def update_power_feed(feed_id: int, body: PowerFeedUpdate,
+                            user: ElevatedAdmin, session: DbSession) -> PowerFeedRecord:
+    feed = await session.get(PowerFeedRecord, feed_id)
+    if feed is None:
+        raise HTTPException(404, "power feed not found")
+    data = body.model_dump(exclude_unset=True)
+    if "panel_id" in data and data["panel_id"] is not None \
+            and await session.get(PowerPanelRecord, data["panel_id"]) is None:
+        raise HTTPException(404, "power panel not found")
+    new_side = data.get("side", feed.side)
+    new_rack = data.get("rack_id", feed.rack_id) if "rack_id" in data else feed.rack_id
+    if ("side" in data or "rack_id" in data):
+        await _get_rack(session, new_rack)
+        await _check_feed_unique_side(session, new_rack, new_side, exclude_id=feed.id)
+    for key, value in data.items():
+        setattr(feed, key, value)
+    await record(session, AuditAction.DCIM_FEED_UPDATED,
+                 user_id=user.id, username=user.username,
+                 target=f"rack:{feed.rack_id} side {feed.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return feed
+
+
+@router.delete("/power-feeds/{feed_id}", status_code=204)
+async def delete_power_feed(feed_id: int, user: ElevatedAdmin,
+                            session: DbSession) -> Response:
+    feed = await session.get(PowerFeedRecord, feed_id)
+    if feed is None:
+        raise HTTPException(404, "power feed not found")
+    # a feed still feeding PDUs of its rack cannot vanish silently
+    n = await session.scalar(
+        select(func.count()).select_from(DeviceRecord)
+        .where(DeviceRecord.rack_id == feed.rack_id,
+               DeviceRecord.feed == feed.side)) or 0
+    if n:
+        raise HTTPException(409, f"{n} PDU(s) of rack #{feed.rack_id} are still "
+                                 f"plugged on feed '{feed.side}' — unplug them first.")
+    target = f"rack:{feed.rack_id} side {feed.side}"
+    feed.deleted_at = utcnow()
+    await record(session, AuditAction.DCIM_FEED_DELETED,
+                 user_id=user.id, username=user.username, target=target)
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/power-feeds/{feed_id}/restore", status_code=204)
+async def restore_power_feed(feed_id: int, user: ElevatedAdmin,
+                             session: DbSession) -> Response:
+    got = await _restore_one(session, PowerFeedRecord, feed_id, "power feed")
+    if got is None:
+        return Response(status_code=204)
+    feed, _ts = got
+    await record(session, AuditAction.DCIM_FEED_RESTORED,
+                 user_id=user.id, username=user.username,
+                 target=f"rack:{feed.rack_id} side {feed.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/racks/{rack_id}/power", response_model=RackPowerOut)
+async def rack_power(rack_id: int, user: CurrentUser,
+                     session: DbSession) -> RackPowerOut:
+    """Everything the graphical rear view needs in ONE request: the rack's
+    feeds, its rear PDUs (with connected outlets), the connection edges and
+    the per-feed utilization gauge."""
+    rack = await _get_rack(session, rack_id, with_devices=True)
+    sources = list((await session.scalars(
+        select(RoomPowerSourceRecord)
+        .where(RoomPowerSourceRecord.room_id == rack.room_id))).all())
+    src_by_side = {s.side: s for s in sources}
+    feeds = list((await session.scalars(
+        select(PowerFeedRecord).options(selectinload(PowerFeedRecord.panel))
+        .where(PowerFeedRecord.rack_id == rack_id))).all())
+    conns = list((await session.scalars(
+        select(PowerConnectionRecord).options(selectinload(PowerConnectionRecord.pdu))
+        .where(PowerConnectionRecord.rack_id == rack_id)
+        .order_by(PowerConnectionRecord.id))).all())
+    by_id = {d.id: d for d in rack.devices}
+    pdus = [
+        RackPowerPduOut(
+            device_id=d.id, hostname=d.hostname, side=d.side, feed=d.feed,
+            outlet_count=d.device_model.outlet_count or 0,
+            rack_position_start=d.rack_position_start,
+            connected_outlets=sorted(c.outlet_index for c in conns
+                                     if c.pdu_id == d.id),
+            max_power_w=d.max_power_w,
+        )
+        for d in rack.devices
+        if (d.device_model.category or "") == "pdu"
+    ]
+    utilization = []
+    for side in ("A", "B"):
+        feed = next((f for f in feeds if f.side == side), None)
+        watts = 0.0
+        for c in conns:
+            pdu = by_id.get(c.pdu_id)
+            if pdu is not None and (pdu.feed or "") == side:
+                dev = by_id.get(c.device_id)
+                if dev is not None:
+                    watts += float(dev.device_model.psu_watts or 0)
+        src = src_by_side.get(side)
+        capacity = 0.0
+        # the ROOM SOURCE rating wins when known (max_power_w set);
+        # otherwise fall back to the feed's voltage x amperage x max_util%
+        if src is not None and src.max_power_w:
+            capacity = float(src.max_power_w)
+        elif feed is not None and feed.voltage and feed.amperage:
+            capacity = (feed.voltage * feed.amperage
+                        * (feed.max_utilization or 80) / 100.0)
+        label = (f"{feed.panel.name} · {side}" if feed is not None and feed.panel
+                 else f"Feed {side}")
+        if src is not None and src.label:
+            label = f"{src.label} · {side}"
+        utilization.append(RackFeedUtilization(
+            side=side, feed_id=feed.id if feed else None, label=label,
+            watts=watts, capacity_w=capacity,
+            pct=(watts / capacity * 100.0) if capacity else 0.0,
+            source=src))
+    return RackPowerOut(rack_id=rack.id, rack_max_power_w=rack.max_power_w,
+                        sources=sources,
+                        feeds=feeds, pdus=pdus,
+                        connections=conns, utilization=utilization)
+
+
+# -- room power sources (A/B electrical sources of a room) -------------------
+
+@router.get("/room-power-sources", response_model=list[RoomPowerSourceOut])
+async def list_room_power_sources(user: CurrentUser, session: DbSession,
+                                  room_id: int | None = None
+                                  ) -> list[RoomPowerSourceRecord]:
+    query = select(RoomPowerSourceRecord).order_by(RoomPowerSourceRecord.side)
+    if room_id is not None:
+        query = query.where(RoomPowerSourceRecord.room_id == room_id)
+    return list((await session.scalars(query)).all())
+
+
+@router.post("/room-power-sources", response_model=RoomPowerSourceOut,
+             status_code=201)
+async def create_room_power_source(body: RoomPowerSourceCreate,
+                                   user: ElevatedAdmin,
+                                   session: DbSession) -> RoomPowerSourceRecord:
+    room = await session.get(RoomRecord, body.room_id)
+    if room is None:
+        raise HTTPException(404, "room not found")
+    src = RoomPowerSourceRecord(**body.model_dump())
+    session.add(src)
+    try:
+        await session.flush()
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(
+            409, f"room already has a power source on side {body.side}")
+    await record(session, AuditAction.DCIM_POWER_SOURCE_CREATED,
+                 user_id=user.id, username=user.username,
+                 target=f"{room.name} · {src.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return src
+
+
+@router.patch("/room-power-sources/{source_id}",
+              response_model=RoomPowerSourceOut)
+async def update_room_power_source(source_id: int,
+                                   body: RoomPowerSourceUpdate,
+                                   user: ElevatedAdmin,
+                                   session: DbSession) -> RoomPowerSourceRecord:
+    src = await session.get(RoomPowerSourceRecord, source_id)
+    if src is None:
+        raise HTTPException(404, "power source not found")
+    data = body.model_dump(exclude_unset=True)
+    if "room_id" in data:
+        data.pop("room_id")
+    if "side" in data and data["side"] != src.side:
+        # keep the (room, side) uniqueness
+        exists = await session.scalar(
+            select(func.count()).select_from(RoomPowerSourceRecord)
+            .where(RoomPowerSourceRecord.room_id == src.room_id,
+                   RoomPowerSourceRecord.side == data["side"]))
+        if exists:
+            raise HTTPException(
+                409, f"room already has a power source on side {data['side']}")
+    for key, value in data.items():
+        setattr(src, key, value)
+    room = await session.get(RoomRecord, src.room_id)
+    await record(session, AuditAction.DCIM_POWER_SOURCE_UPDATED,
+                 user_id=user.id, username=user.username,
+                 target=f"{room.name if room else src.room_id} · {src.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return src
+
+
+@router.delete("/room-power-sources/{source_id}", status_code=204)
+async def delete_room_power_source(source_id: int, user: ElevatedAdmin,
+                                   session: DbSession) -> Response:
+    src = await session.get(RoomPowerSourceRecord, source_id)
+    if src is None:
+        raise HTTPException(404, "power source not found")
+    room = await session.get(RoomRecord, src.room_id)
+    src.deleted_at = utcnow()
+    await record(session, AuditAction.DCIM_POWER_SOURCE_DELETED,
+                 user_id=user.id, username=user.username,
+                 target=f"{room.name if room else src.room_id} · {src.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.post("/room-power-sources/{source_id}/restore", status_code=204)
+async def restore_room_power_source(source_id: int, user: ElevatedAdmin,
+                                    session: DbSession) -> Response:
+    src = await _get_with_deleted(session, RoomPowerSourceRecord, source_id)
+    if src is None:
+        raise HTTPException(404, "room-power-source not found")
+    if src.deleted_at is None:
+        return Response(status_code=204)  # already alive: idempotent
+    # conflict check BEFORE mutating: clearing deleted_at would violate the
+    # partial unique index (room_id, side) if a LIVE source holds the side
+    # (no_autoflush: the SELECT must not flush the pending UPDATE)
+    with session.no_autoflush:
+        exists = await session.scalar(
+            select(func.count()).select_from(RoomPowerSourceRecord)
+            .where(RoomPowerSourceRecord.room_id == src.room_id,
+                   RoomPowerSourceRecord.side == src.side))
+    if exists:
+        raise HTTPException(
+            409, f"room already has a power source on side {src.side}")
+    src.deleted_at = None
+    room = await session.get(RoomRecord, src.room_id)
+    await record(session, AuditAction.DCIM_POWER_SOURCE_RESTORED,
+                 user_id=user.id, username=user.username,
+                 target=f"{room.name if room else src.room_id} · {src.side}")
+    await _notify(session, "power")
+    await session.commit()
+    return Response(status_code=204)
+
+
+@router.get("/power-connections", response_model=list[PowerConnectionOut])
+async def list_power_connections(user: CurrentUser, session: DbSession,
+                                 rack_id: int | None = None) -> list[PowerConnectionRecord]:
+    query = select(PowerConnectionRecord).options(
+        selectinload(PowerConnectionRecord.pdu)).order_by(PowerConnectionRecord.id)
+    if rack_id is not None:
+        query = query.where(PowerConnectionRecord.rack_id == rack_id)
+    return list((await session.scalars(query)).all())
+
+
+@router.post("/power-connections", response_model=PowerConnectionOut, status_code=201)
+async def create_power_connection(body: PowerConnectionCreate, user: ElevatedAdmin,
+                                  session: DbSession) -> PowerConnectionRecord:
+    await _get_rack(session, body.rack_id)  # 404 when unknown
+    pdu = await session.get(DeviceRecord, body.pdu_id)
+    dev = await session.get(DeviceRecord, body.device_id)
+    if pdu is None or dev is None:
+        raise HTTPException(404, "PDU or device not found")
+    if pdu.id == dev.id:
+        raise HTTPException(422, "a PDU cannot feed itself")
+    if (pdu.device_model.category or "") != "pdu":
+        raise HTTPException(422, "pdu_id is not a PDU (category 'pdu')")
+    if pdu.rack_id != body.rack_id or (pdu.face or "front") != "rear":
+        raise HTTPException(422, "the PDU must be rear-mounted in this rack")
+    if dev.rack_id != body.rack_id:
+        raise HTTPException(422, "the device must be racked in the same rack")
+    if (dev.face or "front") != "front":
+        raise HTTPException(422, "only front devices have PSUs to plug")
+    outlet_count = pdu.device_model.outlet_count or 0
+    if outlet_count < 1:
+        raise HTTPException(422, "the PDU model declares no outlet")
+    if body.outlet_index > outlet_count:
+        raise HTTPException(422, f"outlet_index {body.outlet_index} > "
+                                 f"outlet_count {outlet_count}")
+    psus = dev.device_model.power_supplies or 1
+    if body.psu_index > psus:
+        raise HTTPException(422, f"psu_index {body.psu_index} > "
+                                 f"power_supplies {psus}")
+    if (await session.scalars(
+            select(PowerConnectionRecord).where(
+                PowerConnectionRecord.pdu_id == body.pdu_id,
+                PowerConnectionRecord.outlet_index == body.outlet_index))).first():
+        raise HTTPException(409, f"outlet {body.outlet_index} of PDU #{body.pdu_id} "
+                                 "is already used")
+    if (await session.scalars(
+            select(PowerConnectionRecord).where(
+                PowerConnectionRecord.device_id == body.device_id,
+                PowerConnectionRecord.psu_index == body.psu_index))).first():
+        raise HTTPException(409, f"PSU {body.psu_index} of device #{body.device_id} "
+                                 "is already plugged")
+    conn = PowerConnectionRecord(**body.model_dump())
+    conn.pdu = pdu  # denormalized feed in PowerConnectionOut
+    session.add(conn)
+    await session.flush()
+    await record(session, AuditAction.DCIM_POWER_LINK_CREATED,
+                 user_id=user.id, username=user.username,
+                 target=f"pdu:{body.pdu_id}#{body.outlet_index} -> "
+                        f"dev:{body.device_id} psu{body.psu_index}")
+    await _notify(session, "power")
+    await session.commit()
+    return conn
+
+
+@router.delete("/power-connections/{conn_id}", status_code=204)
+async def delete_power_connection(conn_id: int, user: ElevatedAdmin,
+                                  session: DbSession) -> Response:
+    conn = await session.get(PowerConnectionRecord, conn_id)
+    if conn is None:
+        raise HTTPException(404, "power connection not found")
+    target = f"pdu:{conn.pdu_id}#{conn.outlet_index} -> dev:{conn.device_id} psu{conn.psu_index}"
+    await session.delete(conn)
+    await record(session, AuditAction.DCIM_POWER_LINK_DELETED,
+                 user_id=user.id, username=user.username, target=target)
+    await _notify(session, "power")
     await session.commit()
     return Response(status_code=204)
 

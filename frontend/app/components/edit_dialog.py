@@ -132,9 +132,10 @@ class EditDialog:
 
     def text(self, label: str, value: str = '', hint: str | None = None,
              props: str = 'outlined dense', placeholder: str | None = None,
-             required: bool = False):
+             required: bool = False, testid: str | None = None):
         with self.field(label, hint=hint):
-            control = ui_kit.input(value=value, placeholder=placeholder) \
+            control = ui_kit.input(value=value, placeholder=placeholder,
+                                   testid=testid) \
                 .props(props).classes('w-full')
         if required:
             self.require(control)
@@ -142,7 +143,8 @@ class EditDialog:
 
     def number(self, label: str, value=None, hint: str | None = None,
                min=None, max=None, step=None,
-               props: str = 'outlined dense', required: bool = False):
+               props: str = 'outlined dense', required: bool = False,
+               testid: str | None = None):
         # Table rows often carry a DISPLAY placeholder ('—') in place of a
         # missing value; ui.number(value='—') raises ValueError (int('—')).
         # Coerce anything non-numeric to None — a placeholder is never a number.
@@ -152,17 +154,20 @@ class EditDialog:
             except (TypeError, ValueError):
                 value = None
         with self.field(label, hint=hint):
-            control = ui.number(value=value, min=min, max=max,
-                               step=step).props(props).classes('w-full')
+            control = ui_kit.tag(ui.number(value=value, min=min, max=max,
+                                           step=step), testid=testid) \
+                .props(props).classes('w-full')
         if required:
             self.require(control)
         return control
 
     def select(self, label: str, options, value=...,
                hint: str | None = None, props: str = 'outlined dense',
-               required: bool = False):
+               required: bool = False, testid: str | None = None):
         with self.field(label, hint=hint):
             kwargs = {} if value is ... else {'value': value}
+            if testid:
+                kwargs['testid'] = testid
             control = ui_kit.select(options=options,
                                 **kwargs).props(props).classes('w-full')
         if required:

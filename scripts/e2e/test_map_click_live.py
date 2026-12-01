@@ -87,11 +87,11 @@ def test(page, errors) -> None:
     tok = login_token()
     s1 = api("POST", "/dcim/sites", tok=tok, payload={"name": "zz-live-s1"})
     ra = api("POST", "/dcim/rooms", tok=tok, payload={
-        "site_id": s1["id"], "name": "zz-liveA", "kind": "room",
+        "site_id": s1["id"], "name": "zz-liveA",
         "latitude": LAT, "longitude": LON,
         "width_m": 8.0, "length_m": 12.0, "height_m": 3.2})
     rb = api("POST", "/dcim/rooms", tok=tok, payload={
-        "site_id": s1["id"], "name": "zz-liveB", "kind": "room",
+        "site_id": s1["id"], "name": "zz-liveB",
         "latitude": LAT + 0.004, "longitude": LON + 0.004,
         "width_m": 8.0, "length_m": 12.0, "height_m": 3.2})
     try:

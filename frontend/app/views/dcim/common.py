@@ -454,6 +454,336 @@ def _site_stock_ids(cache: dict, site_id) -> set:
     return {s['id'] for s in stocks if room_site.get(s['room_id']) == site_id}
 
 
+def _room_sources_card(room: dict, admin: bool, on_change=None) -> None:
+    """Electrical power SOURCES of a room — side A/B, at most two (the
+    backend enforces unique room+side). A rack PDU with feed 'A' plugs
+    into source A. Each source: label, type (primary/redundant — NetBox
+    PowerFeed.type), supply (ac/dc — NetBox PowerFeed.supply), a UPS
+    flag, and an OPTIONAL max power (NULL = unknown). Rendered inside
+    the room's property card (shared by map mode and plan mode)."""
+    sources = {s_['side']: s_ for s_ in (
+        _fetch('/dcim/room-power-sources', params={'room_id': room['id']})
+        or [])}
+
+    def _reload() -> None:
+        if on_change:
+            on_change()
+
+    def _anchor():
+        container = app.storage.client.get('dialog_anchor')
+        return container if container is not None else _nullcontext()
+
+    with ui.column().classes('w-full gap-2 mt-2'):
+        with ui.row().classes('w-full items-center gap-2'):
+            ui_kit.icon('bolt', size='0.95rem').classes('text-muted')
+            ui.label(t('dcim.source.title')).classes('text-xs text-muted') \
+                .style('font-weight:600')
+        for side in ('A', 'B'):
+            src = sources.get(side)
+            with ui.element('div').classes('w-full') \
+                    .style('border:1px solid var(--border);border-radius:6px;'
+                           'padding:6px 8px;'):
+                with ui.row().classes('w-full items-center justify-between'):
+                    _badge(side, 'badge-info' if side == 'A' else 'badge-warning')
+                    if src and admin:
+                        async def _del(_s=src, _side=side) -> None:
+                            with _anchor():
+                                ok = await confirm_dialog(
+                                    t('dcim.source.delete_confirm').format(
+                                        side=_side),
+                                    title=t('dcim.delete'), danger=True)
+                            if not ok:
+                                return
+                            if _call('delete',
+                                     f"/dcim/room-power-sources/{_s['id']}"):
+                                from views.dcim.undo import push_restore
+                                push_restore('room-power-source', _s['id'])
+                                notify(t('dcim.source.deleted'),
+                                       type='positive')
+                                _reload()
+                        ui_kit.button(icon='delete', testid=f'src-del-{side}',
+                                      on_click=_del) \
+                            .props('flat dense round size=xs color=negative') \
+                            .tooltip(t('dcim.delete'))
+                ui.label(t('dcim.source.label')).classes('field-label')
+                label = ui_kit.input(value=(src or {}).get('label') or '',
+                                     testid=f'src-label-{side}') \
+                    .props('outlined dense').classes('w-full')
+                with ui.row().classes('w-full gap-2 no-wrap items-end'):
+                    with ui.column().classes('gap-0 p-0').style('flex:1'):
+                        ui.label(t('dcim.source.type')).classes('field-label')
+                        stype = ui_kit.select(
+                            {'primary': t('dcim.source.type.primary'),
+                             'redundant': t('dcim.source.type.redundant')},
+                            value=(src or {}).get('type') or 'primary',
+                            testid=f'src-type-{side}') \
+                            .props('outlined dense').classes('w-full')
+                    with ui.column().classes('gap-0 p-0').style('flex:1'):
+                        ui.label(t('dcim.source.supply')).classes('field-label')
+                        supply = ui_kit.select(
+                            {'ac': t('dcim.source.supply.ac'),
+                             'dc': t('dcim.source.supply.dc')},
+                            value=(src or {}).get('supply') or 'ac',
+                            testid=f'src-supply-{side}') \
+                            .props('outlined dense').classes('w-full')
+                    with ui.column().classes('gap-0 p-0 items-center') \
+                            .style('flex:none'):
+                        ui.label(t('dcim.source.ups')).classes('field-label')
+                        ups = ui_kit.switch(
+                            value=bool((src or {}).get('ups')),
+                            testid=f'src-ups-{side}')
+                ui.label(t('dcim.source.max')).classes('field-label')
+                maxw = ui_kit.tag(ui.number(
+                    value=(src or {}).get('max_power_w'), min=0),
+                    testid=f'src-max-{side}') \
+                    .props('outlined dense').classes('w-full')
+
+                def _save(_side=side, _src=src, _label=label, _t=stype,
+                          _su=supply, _u=ups, _m=maxw) -> None:
+                    payload = {'label': (_label.value or '').strip() or None,
+                               'type': _t.value, 'supply': _su.value,
+                               'ups': bool(_u.value),
+                               'max_power_w': _m.value}
+                    if _src is not None:
+                        ok = _call('patch',
+                                   f"/dcim/room-power-sources/{_src['id']}",
+                                   json=payload)
+                        if ok:
+                            from views.dcim.undo import push_edit
+                            push_edit('patch',
+                                      f"/dcim/room-power-sources/{_src['id']}",
+                                      {k: _src.get(k) for k in payload})
+                    else:
+                        payload['room_id'] = room['id']
+                        payload['side'] = _side
+                        created = _write('post', '/dcim/room-power-sources',
+                                         json=payload)
+                        ok = created is not None
+                        if ok:
+                            from views.dcim.undo import push_remove
+                            push_remove(
+                                f"/dcim/room-power-sources/{created['id']}")
+                    if ok:
+                        notify(t('dcim.source.saved'), type='positive')
+                        _reload()
+
+                if admin:
+                    ui_kit.button(
+                        t('dcim.source.save') if src
+                        else t('dcim.source.add').format(side=side),
+                        icon='save', testid=f'src-save-{side}',
+                        on_click=_save) \
+                        .props('no-caps outline size=sm') \
+                        .classes('button button-secondary button-sm mt-1')
+                else:
+                    for c in (label, stype, supply, ups, maxw):
+                        c.disable()
+
+
+def room_summary_rows(room: dict, site_label: str | None,
+                      racks_count: int) -> list:
+    """The grey summary box of a selected ROOM's info tab — same rows in
+    plan mode and map mode so the look cannot drift:
+    Site, Longueur, Largeur, Hauteur, Sources électriques (count),
+    Baies (count)."""
+    srcs = _fetch('/dcim/room-power-sources',
+                  params={'room_id': room['id']}) or []
+
+    def _m(v) -> str:
+        return f"{v:g} m" if v is not None else '—'
+
+    return [
+        (t('dcim.col.site'), site_label or '—'),
+        (t('dcim.room.length'), _m(room.get('length_m'))),
+        (t('dcim.room.width'), _m(room.get('width_m'))),
+        (t('dcim.room.height'), _m(room.get('height_m'))),
+        (t('dcim.col.power_sources'), str(len(srcs))),
+        (t('dcim.col.racks'), str(racks_count)),
+    ]
+
+
+def rack_power_tab(rack: dict, admin: bool, cache: dict, on_change,
+                   add_pdu_dialog) -> None:
+    """'Électricité' tab of a selected rack's property panel (plan page,
+    right panel): feeds A/B with utilization gauges and the room power
+    source of each side, the rack's MAX POWER (the only editable power
+    field — it deliberately left the info tab), the PDU list with
+    add/remove, and the power connections with unlink.
+
+    testids are prefixed 'pp-' (props panel) so they never collide with
+    the equip pane's power card ('power-*' testids, same data)."""
+    power = _fetch(f"/dcim/racks/{rack['id']}/power") or {}
+    # RackPowerPduOut exposes device_id (not id)
+    pdu_by_id = {p['device_id']: p for p in power.get('pdus', [])}
+    racked = {d['id']: d for d in (
+        _fetch('/dcim/devices', params={'rack_id': rack['id']}) or [])}
+
+    def _anchor():
+        container = app.storage.client.get('dialog_anchor')
+        return container if container is not None else _nullcontext()
+
+    with ui.column().classes('w-full gap-2'):
+        with ui_kit.tag(ui.row().classes('items-center gap-2 w-full'),
+                        testid='pp-power-card'):
+            ui_kit.icon('power', size='1rem').classes('text-muted')
+            ui.label(t('dcim.power.title')) \
+                .classes('text-sm').style('font-weight:600')
+
+        # -- feeds A/B: gauge + source of the side --------------------------
+        for u in power.get('utilization', []):
+            side = u['side']
+            pct = float(u.get('pct') or 0)
+            color = ('#ef4444' if pct >= 80
+                     else ('#f59e0b' if pct >= 60 else '#22c55e'))
+            with ui_kit.tag(ui.row().classes(
+                    'items-center gap-2 w-full no-wrap'),
+                    testid=f'pp-power-feed-{side}'):
+                ui.label(u.get('label') or side).classes('text-xs')
+                with ui.element('div').classes('power-util-bar'):
+                    ui.element('div').classes('power-util-fill') \
+                        .style(f'width:{min(pct, 100):.0f}%;'
+                               f'background:{color};')
+                ui_kit.tag(ui.label(t('dcim.power.util').format(
+                    pct=round(pct), watts=round(u.get('watts') or 0),
+                    cap=round(u.get('capacity_w') or 0)))
+                    .classes('text-xs text-muted'),
+                    testid=f'pp-power-util-{side}')
+            _src = u.get('source')
+            if _src:
+                _bits = [_src.get('label') or side,
+                         t(f"dcim.source.type.{_src.get('type') or 'primary'}"),
+                         t(f"dcim.source.supply.{_src.get('supply') or 'ac'}")]
+                if _src.get('ups'):
+                    _bits.append(t('dcim.source.ups_short'))
+                _bits.append(f"{round(_src['max_power_w'])} W"
+                             if _src.get('max_power_w')
+                             else t('dcim.source.max_unknown'))
+                _srctxt = ' · '.join(_bits)
+            else:
+                _srctxt = t('dcim.source.none').format(side=side)
+            ui_kit.tag(ui.label(_srctxt).classes('text-xs text-muted'),
+                       testid=f'pp-power-src-{side}')
+
+        # -- rack max power: editable HERE (not in the info tab) -------------
+        ui.element('div').classes('divider my-1')
+        ui.label(t('dcim.col.max_power_w')).classes('field-label')
+        _init_max = rack.get('max_power_w')
+        maxw = ui_kit.tag(ui.number(value=_init_max, min=0),
+                          testid='pp-rack-max') \
+            .props('outlined dense').classes('w-full')
+
+        def _save_max() -> None:
+            if _call('patch', f"/dcim/racks/{rack['id']}",
+                     json={'max_power_w': maxw.value}):
+                from views.dcim.undo import push_edit
+                push_edit('patch', f"/dcim/racks/{rack['id']}",
+                          {'max_power_w': _init_max})
+                notify(t('dcim.saved'), type='positive')
+                if on_change:
+                    on_change()
+
+        max_save = ui_kit.button(t('common.save'), icon='save',
+                                 testid='pp-rack-max-save',
+                                 on_click=_save_max) \
+            .props('no-caps').classes('button button-primary button-sm')
+        max_save.disable()
+
+        def _sync_max() -> None:
+            (max_save.enable if maxw.value != _init_max
+             else max_save.disable)()
+
+        maxw.on_value_change(lambda _e: _sync_max())
+        if not admin:
+            maxw.disable()
+            max_save.set_visibility(False)
+
+        # -- PDUs of this rack: list + remove + add --------------------------
+        ui.element('div').classes('divider my-1')
+        ui.label(t('dcim.power.pdus_title')) \
+            .classes('text-xs text-muted').style('font-weight:600')
+        pdus = power.get('pdus', [])
+        if not pdus:
+            ui.label(t('dcim.power.no_pdu')).classes('text-xs text-muted')
+        for p in pdus:
+            _pid = p['device_id']
+            with ui_kit.tag(ui.row().classes(
+                    'items-center gap-1 w-full no-wrap'),
+                    testid=f"pp-pdu-{_pid}"):
+                ui_kit.icon('power', size='0.9rem').classes('text-muted')
+                ui.label(f"{p.get('hostname') or _pid}"
+                         f" · {t('dcim.col.feed')} {p.get('feed') or '—'}"
+                         f" · {p.get('side') or '—'}"
+                         + (f" · {round(p['max_power_w'])} W"
+                            if p.get('max_power_w') else '')) \
+                    .classes('text-xs')
+                if admin:
+                    ui_kit.button(icon='edit',
+                                  testid=f"pp-pdu-edit-{_pid}",
+                                  on_click=lambda _pid=_pid: add_pdu_dialog(
+                                      rack, cache, on_change,
+                                      pdu=racked.get(_pid))) \
+                        .props('flat dense round size=xs') \
+                        .tooltip(t('dcim.tip.edit_pdu'))
+
+                    async def _rm(_p=p, _pid=_pid) -> None:
+                        with _anchor():
+                            ok = await confirm_dialog(
+                                t('dcim.power.remove_pdu_confirm').format(
+                                    name=_p.get('hostname') or _pid),
+                                title=t('dcim.delete'), danger=True)
+                        if not ok:
+                            return
+                        if _call('delete', f"/dcim/devices/{_pid}"):
+                            from views.dcim.undo import push_restore
+                            push_restore('device', _pid)
+                            notify(t('dcim.power.pdu_removed'),
+                                   type='positive')
+                            if on_change:
+                                on_change()
+                    ui_kit.button(icon='delete',
+                                  testid=f"pp-pdu-remove-{_pid}",
+                                  on_click=_rm) \
+                        .props('flat dense round size=xs color=negative') \
+                        .tooltip(t('dcim.tip.remove_pdu'))
+        if admin:
+            ui_kit.button(t('dcim.power.add_pdu'), icon='add',
+                          testid='pp-add-pdu',
+                          on_click=lambda: add_pdu_dialog(
+                              rack, cache, on_change)) \
+                .props('no-caps outline size=sm') \
+                .classes('button button-secondary button-sm')
+
+        # -- connections (outlet -> PSU) with unlink -------------------------
+        conns = power.get('connections', [])
+        if conns:
+            ui.element('div').classes('divider my-1')
+            ui.label(t('dcim.power.connections')) \
+                .classes('text-xs text-muted').style('font-weight:600')
+        for c in conns:
+            pname = (pdu_by_id.get(c['pdu_id']) or {}).get(
+                'hostname') or f"PDU {c['pdu_id']}"
+            dname = (racked.get(c['device_id']) or {}).get(
+                'hostname') or f"#{c['device_id']}"
+            with ui_kit.tag(ui.row().classes(
+                    'items-center gap-1 w-full no-wrap'),
+                    testid=f"pp-power-conn-{c['id']}"):
+                ui_kit.icon('cable', size='0.9rem').classes('text-muted')
+                ui.label(f"{pname} #{c['outlet_index']} → "
+                         f"{dname} PSU{c['psu_index']}").classes('text-xs')
+                if admin:
+                    def _unlink(_c=c) -> None:
+                        if _call('delete',
+                                 f"/dcim/power-connections/{_c['id']}"):
+                            notify(t('dcim.power.link_deleted'),
+                                   type='positive')
+                            if on_change:
+                                on_change()
+                    ui_kit.button(icon='close',
+                                  testid=f"pp-power-unlink-{c['id']}",
+                                  on_click=_unlink) \
+                        .props('flat dense round size=sm')
+
+
 def _stocks_section(cache: dict, room: dict, admin: bool,
                     on_change=None) -> None:
     """Named stocks attached to a ROOM, rendered inside the room's

@@ -73,7 +73,8 @@ from views.dcim.common import (  # noqa: F401
     POLL_SECONDS, _MOVE_TOAST_ID, _SECTION_TITLES,
     _act, _api_error_toast, _badge, _call, _fetch,
     _fetch_cached,
-    _is_admin, _owner_cell, _room_min_extent, _stocks_section,  _write,
+    _is_admin, _owner_cell, _room_min_extent, _room_sources_card,
+    _stocks_section, _write, rack_power_tab, room_summary_rows,
     mark_address_mismatch, persist_dcim_state,
 )
 from views.dcim.undo import push, push_edit, push_restore, undo_last
@@ -384,7 +385,7 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         return (
             (room or {}).get('width_m'), (room or {}).get('length_m'),
             (room or {}).get('height_m'),
-            (room or {}).get('name'), (room or {}).get('kind'),
+            (room or {}).get('name'),
             tuple((r['id'], r.get('x_m'), r.get('y_m'),
                    r.get('rotation'), r.get('status'), r.get('name'),
                    r.get('owner_type'), r.get('owner_tenant_id'),
@@ -598,6 +599,14 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                   and r.get('y_m') is not None]
         unplaced = [r for r in racks if r.get('x_m') is None
                     or r.get('y_m') is None]
+        # Power indicators on the plan: which racks of this room have a
+        # rear PDU (one devices call, cached), and the room's electrical
+        # sources (A/B) for the room-level badge.
+        _devices = _fetch_cached(cache, '/dcim/devices') or []
+        pdu_rack_ids = {d['rack_id'] for d in _devices
+                        if d.get('face') == 'rear' and d.get('rack_id')}
+        room_srcs = _fetch('/dcim/room-power-sources',
+                           params={'room_id': room['id']}) or []
         # The card fills the .room-plan-host flex column; the plan wrap
         # (flex:1 1 auto;min-height:0) then takes the FULL remaining
         # height like the tree table and the props panel.
@@ -750,6 +759,36 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                         '<g stroke="#e4e4e7" stroke-width="0.5" '
                         'stroke-dasharray="3 3" opacity="0.7">'
                         + ''.join(lines) + '</g></svg>')
+                with canvas:
+                    if room_srcs:
+                        # room HAS electrical sources: GREEN circular bolt
+                        # badge in the top-right corner of the room rectangle
+                        _labels = ', '.join(
+                            f"{x.get('label') or x['side']} ({x['side']})"
+                            for x in room_srcs)
+                        ui_kit.tag(ui_kit.icon('bolt', size='1.05rem'),
+                                   testid='plan-room-power') \
+                            .style('position:absolute;top:4px;right:4px;'
+                                   'z-index:4;color:#15803d;'
+                                   'background:#dcfce7;border-radius:50%;'
+                                   'width:26px;height:26px;'
+                                   'display:flex;align-items:center;'
+                                   'justify-content:center;'
+                                   'pointer-events:none;') \
+                            .tooltip(t('dcim.col.power_sources') + ': '
+                                     + _labels)
+                    else:
+                        # NO source: crossed bolt on a RED circle
+                        ui_kit.tag(ui_kit.icon('flash_off', size='1.05rem'),
+                                   testid='plan-room-no-power') \
+                            .style('position:absolute;top:4px;right:4px;'
+                                   'z-index:4;color:#b91c1c;'
+                                   'background:#fee2e2;border-radius:50%;'
+                                   'width:26px;height:26px;'
+                                   'display:flex;align-items:center;'
+                                   'justify-content:center;'
+                                   'pointer-events:none;') \
+                            .tooltip(t('dcim.plan.no_room_source'))
                 for r in placed:
                     fw, fd = _footprint(r)
                     x, y = float(r['x_m']) * scale, float(r['y_m']) * scale
@@ -787,6 +826,47 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                             .style('white-space:nowrap;overflow:hidden;'
                                    'text-overflow:ellipsis;max-width:95%;'
                                    'font-weight:500;pointer-events:none;')
+                        if w >= 18:
+                            # power state in the block's corner — only once
+                            # the block is wide enough at the current zoom
+                            # (re-evaluated on each rebuild, i.e. after each
+                            # committed zoom gesture). GREEN circle when
+                            # powered, RED circle with a crossed bolt when
+                            # not; both carry a tooltip.
+                            if r['id'] in pdu_rack_ids:
+                                if room_srcs:
+                                    # room fed + PDU: the "all good" GREEN
+                                    _ptid = f"plan-pdu-{r['id']}"
+                                    _pc, _pb = '#15803d', '#dcfce7'
+                                    _ptip = t('dcim.plan.rack_has_pdu')
+                                else:
+                                    # PDU present but the room has no live
+                                    # source: AMBER bolt, not the green one
+                                    _ptid = f"plan-pdu-warn-{r['id']}"
+                                    _pc, _pb = '#b45309', '#fef3c7'
+                                    _ptip = t('dcim.plan.rack_pdu_no_room_source')
+                                ui_kit.tag(ui_kit.icon('bolt', size='0.8rem'),
+                                           testid=_ptid) \
+                                    .style('position:absolute;top:1px;right:1px;'
+                                           f'color:{_pc};background:{_pb};'
+                                           'border-radius:50%;width:18px;'
+                                           'height:18px;display:flex;'
+                                           'align-items:center;'
+                                           'justify-content:center;'
+                                           'pointer-events:none;') \
+                                    .tooltip(_ptip)
+                            else:
+                                ui_kit.tag(ui_kit.icon('flash_off',
+                                                     size='0.8rem'),
+                                           testid=f"plan-no-pdu-{r['id']}") \
+                                    .style('position:absolute;top:1px;right:1px;'
+                                           'color:#b91c1c;background:#fee2e2;'
+                                           'border-radius:50%;width:18px;'
+                                           'height:18px;display:flex;'
+                                           'align-items:center;'
+                                           'justify-content:center;'
+                                           'pointer-events:none;') \
+                                    .tooltip(t('dcim.plan.rack_no_pdu'))
                     blk.on('click', lambda _e, _r=r:
                             _select_rack(_r['id']))
                     blk.on('dblclick', lambda _e, _r=r: _rotate_rack(_r))
@@ -864,11 +944,11 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             ui.label(value).classes('text-xs') \
                 .style('font-weight:500;text-align:right;')
 
-    def _summary_card(rows: list) -> None:
+    def _summary_card(rows: list, testid: str | None = None) -> None:
         """The property panel's read-only summary block (faint box,
         one _props_row per entry) — shared by the rack and room
         cards so the look cannot drift apart."""
-        with ui.element('div').style(
+        with ui_kit.tag(ui.element('div'), testid=testid).style(
                 'background:var(--faint);border-radius:6px;'
                 'padding:8px 10px;margin:10px 0;'
                 'display:flex;flex-direction:column;gap:4px;') \
@@ -877,8 +957,13 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 _props_row(label, value)
 
     def _rack_props_card(rack: dict) -> None:
-        """Selected-rack properties: read-only placement summary +
-        inline editable fields (admin), dirty-tracked Save."""
+        """Selected-rack properties in the right panel as VERTICAL TABS:
+        'Baie' (info) = placement summary + editable descriptive fields —
+        the max power is NOT an input there anymore, only read-only in
+        the summary; 'Électricité' (power) = feeds A/B + room sources,
+        rack max power (editable HERE), PDU add/remove, connections
+        (shared rack_power_tab)."""
+        from views.dcim.rack_view import _add_pdu_dialog
         # NOT cache['rack_models']: that key is lazily loaded per page and
         # is absent on /dcim/sites — the card must fetch its own model.
         model = next((m for m in
@@ -886,197 +971,245 @@ def build_plan(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                       if m['id'] == rack['rack_model_id']), None)
         room = next((r for r in cache['rooms'] or []
                      if r['id'] == rack['room_id']), None)
-        with ui.row().classes('w-full items-center justify-between'):
-            ui.label(rack['name']).classes('card-title')
-            # v8.x: NO "assign equipment" button here anymore — the rack
-            # view (elevations + hardware catalog) now lives in the middle
-            # pane's 'equip' mode (toggle Carte/Plan/Équiper, or click the
-            # rack row in the tree). This card keeps only the editable
-            # fields of the rack.
-        x, y = rack.get('x_m'), rack.get('y_m')
-        # HARDWARE identity of the rack (model type, U count, dimensions)
-        # lives in the SUMMARY — the budget (acquisition cost) is handled
-        # elsewhere, it is deliberately NOT in this panel anymore.
-        dims = '—'
-        if model and model.get('width_mm') and model.get('depth_mm'):
-            h_mm = round((model.get('u_size') or 0) * 44.45)
-            dims = (f"{model['width_mm']} × {model['depth_mm']}"
-                    f" × {h_mm} mm")
-        _summary_card([
-            (t('dcim.select.rack_model'),
-             f"{model['brand']} {model['model_name']}" if model else '—'),
-            (t('dcim.col.usize'),
-             f"{model['u_size']}U" if model else '—'),
-            (t('dcim.col.dims'), dims),
-            (t('dcim.col.room'), room['name'] if room else '—'),
-            (t('dcim.col.site'),
-             _site_label(room['site_id']) if room else '—'),
-            (t('dcim.col.x_m'),
-             f'{x:.2f} · {y:.2f} m'
-             if x is not None and y is not None else '—'),
-            # SPATIAL properties are READ-ONLY here (the rule: the plan
-            # edits them with an immediate save — drag, double-click,
-            # arrows; the form only carries descriptive fields).
-            (t('dcim.col.rotation'), f"{rack.get('rotation') or 0}°"),
-            (t('dcim.rack.devices'),
-             str(len(_fetch_cached(cache, '/dcim/devices',
-                            params={'rack_id': rack['id']}) or []))),
-        ])
+        # the active tab survives the props panel's refreshes: keep it in
+        # the page state and use it as the initial value on rebuild
+        state.setdefault('rack_props_tab', 'info')
+        with ui.column().classes('w-full gap-1'):
+            with ui_kit.tabs(testid='rack-props-tabs').classes(
+                    'w-full tabs-bar').on_value_change(
+                    lambda e: state.update(rack_props_tab=e.value)) as _tabs:
+                ui_kit.tab('info', label=t('dcim.rack.tab.info'),
+                           icon='info', testid='rack-tab-info')
+                ui_kit.tab('power', label=t('dcim.rack.tab.power'),
+                           icon='bolt', testid='rack-tab-power')
+            with ui.tab_panels(_tabs,
+                               value=state.get('rack_props_tab', 'info')) \
+                    .classes('w-full'):
+                with ui.tab_panel('info'):
+                    with ui.row().classes(
+                            'w-full items-center justify-between'):
+                        ui.label(rack['name']).classes('card-title')
+                        # v8.x: NO "assign equipment" button here anymore —
+                        # the rack view (elevations + hardware catalog)
+                        # lives in the middle pane's 'equip' mode.
+                    x, y = rack.get('x_m'), rack.get('y_m')
+                    # HARDWARE identity of the rack (model type, U count,
+                    # dimensions) lives in the SUMMARY — the budget
+                    # (acquisition cost) is handled elsewhere, it is
+                    # deliberately NOT in this panel anymore.
+                    dims = '—'
+                    if model and model.get('width_mm') and model.get('depth_mm'):
+                        h_mm = round((model['u_size'] or 0) * 44.45)
+                        dims = (f"{model['width_mm']} × {model['depth_mm']}"
+                                f" × {h_mm} mm")
+                    _summary_card([
+                        (t('dcim.select.rack_model'),
+                         f"{model['brand']} {model['model_name']}"
+                         if model else '—'),
+                        (t('dcim.col.usize'),
+                         f"{model['u_size']}U" if model else '—'),
+                        (t('dcim.col.dims'), dims),
+                        (t('dcim.col.room'), room['name'] if room else '—'),
+                        (t('dcim.col.site'),
+                         _site_label(room['site_id']) if room else '—'),
+                        (t('dcim.col.x_m'),
+                         f'{x:.2f} · {y:.2f} m'
+                         if x is not None and y is not None else '—'),
+                        # SPATIAL properties are READ-ONLY here (the plan
+                        # edits them with an immediate save — drag,
+                        # double-click, arrows; the form only carries
+                        # descriptive fields).
+                        (t('dcim.col.rotation'),
+                         f"{rack.get('rotation') or 0}°"),
+                        # max power: READ-ONLY here — the editable field
+                        # lives in the 'Électricité' tab
+                        (t('dcim.col.max_power_w'),
+                         f"{rack['max_power_w']:g} W"
+                         if rack.get('max_power_w') is not None else '—'),
+                        (t('dcim.rack.devices'),
+                         str(len(_fetch_cached(cache, '/dcim/devices',
+                                        params={'rack_id': rack['id']})
+                                     or []))),
+                    ])
 
-        ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui_kit.input(value=rack['name']) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.status')).classes('field-label')
-        status = ui_kit.select(
-            ['active', 'reserved', 'decommissioned', 'zrr'],
-            value=rack['status']) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.owner')).classes('field-label')
-        owner = ui_kit.select(
-            {'operator': t('dcim.owner.operator'),
-             'tenant': t('dcim.owner.tenant')},
-            value=rack.get('owner_type', 'operator')) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.tenant_id')).classes('field-label')
-        tenant_id = ui.number(value=rack.get('owner_tenant_id')) \
-            .props('outlined dense').classes('w-full')
+                    ui.label(t('dcim.col.name')).classes('field-label')
+                    name = ui_kit.input(value=rack['name']) \
+                        .props('outlined dense').classes('w-full')
+                    ui.label(t('dcim.col.status')).classes('field-label')
+                    status = ui_kit.select(
+                        ['active', 'reserved', 'decommissioned', 'zrr'],
+                        value=rack['status']) \
+                        .props('outlined dense').classes('w-full')
+                    ui.label(t('dcim.col.owner')).classes('field-label')
+                    owner = ui_kit.select(
+                        {'operator': t('dcim.owner.operator'),
+                         'tenant': t('dcim.owner.tenant')},
+                        value=rack.get('owner_type', 'operator')) \
+                        .props('outlined dense').classes('w-full')
+                    ui.label(t('dcim.col.tenant_id')).classes('field-label')
+                    tenant_id = ui.number(value=rack.get('owner_tenant_id')) \
+                        .props('outlined dense').classes('w-full')
 
-        _init = {'name': rack['name'],
-                 'status': rack['status'],
-                 'owner': rack.get('owner_type', 'operator'),
-                 'tenant': rack.get('owner_tenant_id')}
+                    _init = {'name': rack['name'],
+                             'status': rack['status'],
+                             'owner': rack.get('owner_type', 'operator'),
+                             'tenant': rack.get('owner_tenant_id')}
 
-        def _sync() -> None:
-            dirty = (
-                name.value != _init['name']
-                or status.value != _init['status']
-                or owner.value != _init['owner']
-                or tenant_id.value != _init['tenant'])
-            (save_btn.enable if dirty else save_btn.disable)()
+                    def _sync() -> None:
+                        dirty = (
+                            name.value != _init['name']
+                            or status.value != _init['status']
+                            or owner.value != _init['owner']
+                            or tenant_id.value != _init['tenant'])
+                        (save_btn.enable if dirty else save_btn.disable)()
 
-        def _save() -> None:
-            # No acquisition_cost here on purpose (budget lives
-            # elsewhere); RackUpdate is exclude_unset so the field
-            # stays untouched server-side.
-            payload = {'name': name.value,
-                       'status': status.value,
-                       'owner_type': owner.value,
-                       'owner_tenant_id': int(tenant_id.value)
-                       if owner.value == 'tenant' else None}
-            if _call('patch', f"/dcim/racks/{rack['id']}",
-                     json=payload):
-                notify(t('dcim.saved'), type='positive')
-                push_edit('patch', f"/dcim/racks/{rack['id']}", {
-                    'name': _init['name'], 'status': _init['status'],
-                    'owner_type': _init['owner'],
-                    'owner_tenant_id': _init['tenant']})
-                _refresh_views()
+                    def _save() -> None:
+                        # No acquisition_cost and no max_power_w here on
+                        # purpose: budget lives elsewhere, power lives in
+                        # the 'Électricité' tab; RackUpdate is
+                        # exclude_unset so untouched fields stay as-is.
+                        payload = {'name': name.value,
+                                   'status': status.value,
+                                   'owner_type': owner.value,
+                                   'owner_tenant_id': int(tenant_id.value)
+                                   if owner.value == 'tenant' else None}
+                        if _call('patch', f"/dcim/racks/{rack['id']}",
+                                 json=payload):
+                            notify(t('dcim.saved'), type='positive')
+                            push_edit('patch', f"/dcim/racks/{rack['id']}", {
+                                'name': _init['name'],
+                                'status': _init['status'],
+                                'owner_type': _init['owner'],
+                                'owner_tenant_id': _init['tenant']})
+                            _refresh_views()
 
-        async def _do_delete() -> None:
-            await _delete_rack_flow(rack)
+                    async def _do_delete() -> None:
+                        await _delete_rack_flow(rack)
 
-        with ui.element('div').classes(
-                'card-footer justify-between' if admin
-                else 'card-footer justify-end'):
-            if admin:
-                ui_kit.button(t('dcim.delete'), icon='delete',
-                          on_click=_do_delete) \
-                    .props('no-caps outline color=negative') \
-                    .classes('button button-ghost')
-            save_btn = ui_kit.button(t('common.save'), icon='save',
-                                 on_click=_save) \
-                .props('no-caps').classes('button button-primary')
-            save_btn.disable()
-            if not admin:
-                for c in (name, status, owner, tenant_id):
-                    c.disable()
-                save_btn.set_visibility(False)
-        for c in (name, status, owner, tenant_id):
-            c.on_value_change(lambda _e: _sync())
+                    with ui.element('div').classes(
+                            'card-footer justify-between' if admin
+                            else 'card-footer justify-end'):
+                        if admin:
+                            ui_kit.button(t('dcim.delete'), icon='delete',
+                                          on_click=_do_delete) \
+                                .props('no-caps outline color=negative') \
+                                .classes('button button-ghost')
+                        save_btn = ui_kit.button(t('common.save'), icon='save',
+                                                 on_click=_save) \
+                            .props('no-caps') \
+                            .classes('button button-primary')
+                        save_btn.disable()
+                        if not admin:
+                            for c in (name, status, owner, tenant_id):
+                                c.disable()
+                            save_btn.set_visibility(False)
+                    for c in (name, status, owner, tenant_id):
+                        c.on_value_change(lambda _e: _sync())
+                with ui.tab_panel('power'):
+                    rack_power_tab(rack, admin, cache, _refresh_views,
+                                   _add_pdu_dialog)
 
     def _room_props_card(room: dict) -> None:
-        """Selected-room properties (no rack selected): summary +
-        inline editable name/kind/dimensions (admin) + the room's
-        named stocks."""
-        ui.label(room['name']).classes('card-title')
-        ui.label(_site_label(room['site_id'])) \
-            .classes('text-xs text-muted')
-        _summary_card([
-            (t('dcim.col.kind'), t('dcim.kind.' + room['kind'])),
-            (t('dcim.col.racks'), str(len(_room_racks()))),
-        ])
-        _stocks_section(cache, room, admin, on_change=_refresh_views)
+        """Selected-room properties (no rack selected) as HORIZONTAL TABS:
+        'Salle' (info) = summary + stocks + editable name/address,
+        'Électricité' (power) = the room's power sources A/B
+        (_room_sources_card)."""
+        state.setdefault('room_props_tab', 'info')
+        with ui.column().classes('w-full gap-1'):
+            with ui_kit.tabs(testid='room-props-tabs').classes(
+                    'w-full tabs-bar').on_value_change(
+                    lambda e: state.update(room_props_tab=e.value)) as _tabs:
+                ui_kit.tab('info', label=t('dcim.room.tab.info'),
+                           icon='info', testid='room-tab-info')
+                ui_kit.tab('power', label=t('dcim.room.tab.power'),
+                           icon='bolt', testid='room-tab-power')
+            with ui.tab_panels(_tabs,
+                               value=state.get('room_props_tab', 'info')) \
+                    .classes('w-full'):
+                with ui.tab_panel('info'):
+                    ui.label(room['name']).classes('card-title')
+                    _summary_card(
+                        room_summary_rows(room, _site_label(room['site_id']),
+                                          len(_room_racks())),
+                        testid='room-summary')
+                    # Named stocks attached to this room (admin can
+                    # add/delete) — part of the room's INFO tab
+                    _stocks_section(cache, room, admin,
+                                    on_change=_refresh_views)
 
-        ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui_kit.input(value=room['name']) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.kind')).classes('field-label')
-        kind = ui_kit.select(
-            {'room': t('dcim.kind.room'),
-             'datacenter': t('dcim.kind.datacenter')},
-            value=room['kind']) \
-            .props('outlined dense').classes('w-full')
-        # The ADDRESS lives on the room (v8.24) — shown here too, so a
-        # room selected from the tree shows the same properties as in
-        # map mode (the map move also refreshes it by reverse geocoding).
-        ui.label(t('dcim.col.address')).classes('field-label')
-        address = ui.textarea(value=room.get('address') or '') \
-            .props('outlined dense autogrow') \
-            .classes('w-full address-area')
-        # pastel-orange + tooltip when the address geocodes far from the
-        # room's pin (async, cached geocode)
-        asyncio.create_task(mark_address_mismatch(address, room))
-        if admin:
-            # SPATIAL properties never ride the buffered form: the
-            # dedicated dimensions dialog (explicit resize) and the
-            # plan's draggable edges own them, with an immediate save.
-            ui_kit.button(t('dcim.plan.edit_dims'), icon='straighten',
-                      on_click=lambda: _room_dims_dialog(room)) \
-                .props('no-caps outline') \
-                .classes('button button-secondary w-full')
+                    ui.label(t('dcim.col.name')).classes('field-label')
+                    name = ui_kit.input(value=room['name']) \
+                        .props('outlined dense').classes('w-full')
+                    # The ADDRESS lives on the room (v8.24) — shown here
+                    # too, so a room selected from the tree shows the same
+                    # properties as in map mode (the map move also
+                    # refreshes it by reverse geocoding).
+                    ui.label(t('dcim.col.address')).classes('field-label')
+                    address = ui.textarea(value=room.get('address') or '') \
+                        .props('outlined dense autogrow') \
+                        .classes('w-full address-area')
+                    # pastel-orange + tooltip when the address geocodes far
+                    # from the room's pin (async, cached geocode)
+                    asyncio.create_task(mark_address_mismatch(address, room))
+                    if admin:
+                        # SPATIAL properties never ride the buffered form:
+                        # the dedicated dimensions dialog (explicit
+                        # resize) and the plan's draggable edges own them,
+                        # with an immediate save.
+                        ui_kit.button(t('dcim.plan.edit_dims'),
+                                      icon='straighten',
+                                      on_click=lambda: _room_dims_dialog(room)) \
+                            .props('no-caps outline') \
+                            .classes('button button-secondary w-full')
 
-        _init = {'name': room['name'], 'kind': room['kind'],
-                 'address': room.get('address') or ''}
+                    _init = {'name': room['name'],
+                             'address': room.get('address') or ''}
 
-        def _sync() -> None:
-            dirty = (
-                name.value != _init['name']
-                or kind.value != _init['kind']
-                or (address.value or '') != _init['address'])
-            (save_btn.enable if dirty else save_btn.disable)()
+                    def _sync() -> None:
+                        dirty = (
+                            name.value != _init['name']
+                            or (address.value or '') != _init['address'])
+                        (save_btn.enable if dirty else save_btn.disable)()
 
-        def _save() -> None:
-            payload = {'name': name.value, 'kind': kind.value,
-                       'address': (address.value or '').strip() or None}
-            if _call('put', f"/dcim/rooms/{room['id']}",
-                     json=payload):
-                push_edit('put', f"/dcim/rooms/{room['id']}", {
-                    'name': _init['name'], 'kind': _init['kind'],
-                    'address': _init['address']})
-                notify(t('dcim.saved'), type='positive')
-                _refresh_views()
+                    def _save() -> None:
+                        payload = {'name': name.value,
+                                   'address': (address.value or '').strip()
+                                   or None}
+                        if _call('put', f"/dcim/rooms/{room['id']}",
+                                 json=payload):
+                            push_edit('put', f"/dcim/rooms/{room['id']}", {
+                                'name': _init['name'],
+                                'address': _init['address']})
+                            notify(t('dcim.saved'), type='positive')
+                            _refresh_views()
 
-        async def _do_delete() -> None:
-            await _delete_room_flow(room)
+                    async def _do_delete() -> None:
+                        await _delete_room_flow(room)
 
-        with ui.element('div').classes(
-                'card-footer justify-between' if admin
-                else 'card-footer justify-end'):
-            if admin:
-                ui_kit.button(t('dcim.delete'), icon='delete',
-                          on_click=_do_delete) \
-                    .props('no-caps outline color=negative') \
-                    .classes('button button-ghost')
-            save_btn = ui_kit.button(t('common.save'), icon='save',
-                                 on_click=_save) \
-                .props('no-caps').classes('button button-primary')
-            save_btn.disable()
-            if not admin:
-                for c in (name, kind, address):
-                    c.disable()
-                save_btn.set_visibility(False)
-        for c in (name, kind, address):
-            c.on_value_change(lambda _e: _sync())
+                    with ui.element('div').classes(
+                            'card-footer justify-between' if admin
+                            else 'card-footer justify-end'):
+                        if admin:
+                            ui_kit.button(t('dcim.delete'), icon='delete',
+                                          on_click=_do_delete) \
+                                .props('no-caps outline color=negative') \
+                                .classes('button button-ghost')
+                        save_btn = ui_kit.button(t('common.save'),
+                                                 icon='save',
+                                                 on_click=_save) \
+                            .props('no-caps') \
+                            .classes('button button-primary')
+                        save_btn.disable()
+                        if not admin:
+                            for c in (name, address):
+                                c.disable()
+                            save_btn.set_visibility(False)
+                    for c in (name, address):
+                        c.on_value_change(lambda _e: _sync())
+                with ui.tab_panel('power'):
+                    # the room's electrical SOURCES (A/B) — the PDU feeds of
+                    # the racks plug into them
+                    _room_sources_card(room, admin, on_change=_refresh_views)
 
     # Ctrl+Z reverts the last rack move/rotation on the plan (the
     # keyboard lives per page: the sites page has its own for the map).

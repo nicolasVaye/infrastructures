@@ -91,7 +91,8 @@ from views.dcim.common import (  # noqa: F401
     POLL_SECONDS, _MOVE_TOAST_ID, _SECTION_TITLES,
     _act, _api_error_toast, _badge, _call, _fetch,
     _fetch_cached,
-    _is_admin, _owner_cell, _room_stocks, _stocks_section,  _write,
+    _is_admin, _owner_cell, _room_sources_card, _room_stocks, _stocks_section,  _write,
+    room_summary_rows,
     mark_address_mismatch, persist_dcim_state, restore_dcim_state,
 )
 from views.dcim.undo import push, push_edit, push_remove, push_restore, undo_last
@@ -208,11 +209,6 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         dlg = EditDialog(t('dcim.room.edit') if room else t('dcim.room.add'))
         name = dlg.text(t('dcim.col.name'),
                         room['name'] if room else '', required=True)
-        kind = dlg.select(
-            t('dcim.col.kind'),
-            {'room': t('dcim.kind.room'),
-             'datacenter': t('dcim.kind.datacenter')},
-            room.get('kind') if room else 'room')
         with dlg.field(t('dcim.col.address')):
             address_in = ui.textarea(
                 value=(room.get('address') if room else '') or '') \
@@ -267,14 +263,14 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             return float(v) if v not in (None, '') else None
 
         def _save():
-            payload = {'name': name.value, 'kind': kind.value,
+            payload = {'name': name.value,
                        'address': (address_in.value or '').strip() or None,
                        'latitude': _num(latitude.value),
                        'longitude': _num(longitude.value),
                        'width_m': width.value, 'length_m': length.value,
                        'height_m': height.value}
             if room:
-                prev = {'name': room['name'], 'kind': room['kind'],
+                prev = {'name': room['name'],
                         'address': room.get('address'),
                         'latitude': room.get('latitude'),
                         'longitude': room.get('longitude'),
@@ -295,7 +291,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 dlg.close()
                 notify(t('dcim.saved'), type='positive')
 
-        dlg.track(name, kind, address_in, latitude, longitude,
+        dlg.track(name, address_in, latitude, longitude,
                   width, length, height)
         dlg.footer(_save,
                    save_label=None if room else t('common.create'))
@@ -911,8 +907,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         marker = (state.get('room_markers') or {}).get(mv.get('id'))
         if marker is not None:
             marker.run_method(':setIcon',
-                              _icon_for(mv.get('kind') or 'room',
-                                        moving=False))
+                              _icon_for('room', moving=False))
 
     def _cancel_move() -> None:
         if state.get('moving'):
@@ -1048,9 +1043,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             is_moving = (moving.get('kind') == 'room'
                          and moving.get('id') == r['id'])
             _defer(mk, ':setIcon',
-                   _icon_for(('room_dc'
-                              if r['kind'] == 'datacenter'
-                              else 'room'), is_moving,
+                   _icon_for('room', is_moving,
                              has_stock=r['id'] in room_has_stock))
             # Non-interactive layers cannot open tooltips on hover:
             # permanent label instead, right of the square (the site
@@ -1059,9 +1052,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
             _defer(mk, 'bindTooltip', r['name'],
                    {'permanent': True, 'direction': 'right',
                     'offset': (18, 8),
-                    'className': ('room-name-label label-dc'
-                                  if r['kind'] == 'datacenter'
-                                  else 'room-name-label')})
+                    'className': 'room-name-label'})
 
         # Site NAME labels: one invisible anchor per zone, in SCREEN px
         # 28 px ABOVE the rooms' bounding circle (state['zone_px']) at
@@ -1654,10 +1645,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                                      if r['id'] == best_room), None)
                         if room is not None:
                             if state.get('ctrl'):
-                                _start_move(
-                                    ('room_dc'
-                                     if room['kind'] == 'datacenter'
-                                     else 'room'), room)
+                                _start_move('room', room)
                             elif state.get('selected_room') != best_room:
                                 _select_room(best_room, fly=False)
                         return
@@ -1731,7 +1719,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         return (
             tuple((s['id'], s['name'])
                   for s in (cache['sites'] or [])),
-            tuple((r['id'], r['name'], r.get('kind'),
+            tuple((r['id'], r['name'],
                    r.get('latitude'), r.get('longitude'),
                    r.get('address'))
                   for r in (cache['rooms'] or [])),
@@ -1779,6 +1767,15 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         for d in devices:
             if d.get('rack_id'):
                 dev_counts[d['rack_id']] = dev_counts.get(d['rack_id'], 0) + 1
+        # power state of each rack (rear PDU present?) + U occupancy for
+        # the tree's gauge column
+        pdu_rack_ids = {d['rack_id'] for d in devices
+                        if d.get('face') == 'rear' and d.get('rack_id')}
+        powered_room_ids = {s_['room_id'] for s_ in (
+            _fetch_cached(cache, '/dcim/room-power-sources') or [])}
+        rack_models_by_id = {
+            m['id']: m for m in
+            (_fetch_cached(cache, '/dcim/rack-models') or [])}
         racks_by_room = {}
         for k in racks:
             racks_by_room.setdefault(k['room_id'], []).append(k)
@@ -1841,9 +1838,18 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 site_rows.append({
                     'uid': f"room-{r['id']}", 'id': r['id'], 'kind': 'room',
                     'name': r['name'],
-                    'icon_html': (_DC_LABEL_ICON
-                                  if r['kind'] == 'datacenter'
-                                  else _ROOM_LABEL_ICON),
+                    'icon_html': _ROOM_LABEL_ICON,
+                    # power dot on the room row too: green when the room
+                    # has a live power source, red otherwise
+                    'dot': 1,
+                    'dot_color': ('#22c55e' if r['id'] in powered_room_ids
+                                  else '#ef4444'),
+                    'tip': (t('dcim.tree.room_powered')
+                            if r['id'] in powered_room_ids
+                            else t('dcim.tree.room_not_powered')),
+                    # tooltip on the 'nombre' cell: how many racks the room has
+                    'info_tip': t('dcim.tree.room_racks_tip').format(
+                        n=len(r_racks)),
                     'indent': 30,
                     'chevron': 'before' if (r_racks or r_stocks) else '',
                     'has_children': bool(r_racks or r_stocks),
@@ -1851,7 +1857,7 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                     'expand_tip': t('dcim.tree.expand'),
                     'collapse_tip': t('dcim.tree.collapse'),
                     'flag': 'room-sel-flag', 'name_class': 'text-sm',
-                    'kindlabel': t('dcim.kind.' + r['kind']),
+                    'kindlabel': t('dcim.kind.room'),
                     'rooms': '',
                     'racks': len(r_racks),
                     'address': r.get('address') or '—',
@@ -1865,16 +1871,35 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                     rbg, rbord = _RACK_STATUS_COLORS.get(
                         k['status'], _RACK_STATUS_COLORS['active'])
                     ndev = dev_counts.get(k['id'], 0)
+                    has_pdu = k['id'] in pdu_rack_ids
                     tip = (t('dcim.rack.tip.empty') if not ndev
                            else t('dcim.rack.tip.count')).format(
                         n=ndev, name=k['name'],
                         status=t(f"dcim.rack.status.{k['status']}"))
+                    tip += ' · ' + (t('dcim.tree.powered') if has_pdu
+                                    else t('dcim.tree.not_powered'))
+                    # U-occupancy gauge for the 'nombre' column
+                    gauge = None
+                    gauge_tip = None
+                    _m = rack_models_by_id.get(k.get('rack_model_id')) or {}
+                    _usize = _m.get('u_size') or 0
+                    if _usize:
+                        _occ = sum(d.get('height_u') or 0 for d in devices
+                                   if d.get('rack_id') == k['id']
+                                   and d.get('face') != 'rear')
+                        gauge = round(100.0 * min(_occ, _usize) / _usize, 1)
+                        gauge_tip = t('dcim.tree.gauge_tip').format(
+                            used=_occ, max=_usize)
                     site_rows.append({
                         'uid': f"rack-{k['id']}", 'id': k['id'],
                         'kind': 'rack', 'room_id': r['id'],
                         'name': k['name'], 'icon_html': '',
                         'picto': {'bg': rbg, 'border': rbord},
-                        'dot': ndev,
+                        # power dot: green when the rack has a PDU,
+                        # red otherwise (was: green when devices present)
+                        'dot': 1,
+                        'dot_color': '#22c55e' if has_pdu else '#ef4444',
+                        'gauge': gauge, 'gauge_tip': gauge_tip,
                         'indent': 60, 'chevron': '', 'has_children': False,
                         'expanded': False,
                         'flag': 'rack-sel-flag', 'name_class': 'text-sm',
@@ -1921,7 +1946,8 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
                 {'name': 'racks', 'label': t('dcim.col.nb'),
                  'field': 'racks', 'align': 'left', 'headerStyle': 'width: 32%'},
             ], handlers={},
-                css_classes='w-full dcim-table dcim-sites-tree')
+                css_classes='w-full dcim-table dcim-sites-tree',
+                info_column='racks')
         # Re-apply the tree's scroll position after EVERY rebuild of this
         # refreshable (selection clicks but also SSE/poll refreshes): the
         # container is cleared for a frame and the browser clamps the
@@ -2118,122 +2144,129 @@ def sites_tab(_add_rack_dialog, _delete_guarded_flow, _delete_room_flow,
         # group; the address lives on the ROOM (see _room_props_card).
 
     def _room_props_card(room: dict) -> None:
-        site = next((x for x in (cache['sites'] or [])
-                     if x['id'] == room['site_id']), None)
-        racks_here = [k for k in (_fetch('/dcim/racks',
+        """Selected-room properties (map mode) as HORIZONTAL TABS:
+        'Salle' (info) = summary + stocks + editable name/address,
+        'Électricité' (power) = the room's power sources A/B."""
+        state.setdefault('room_props_tab', 'info')
+        with ui.column().classes('w-full gap-1'):
+            with ui_kit.tabs(testid='room-props-tabs').classes(
+                    'w-full tabs-bar').on_value_change(
+                    lambda e: state.update(room_props_tab=e.value)) as _tabs:
+                ui_kit.tab('info', label=t('dcim.room.tab.info'),
+                           icon='info', testid='room-tab-info')
+                ui_kit.tab('power', label=t('dcim.room.tab.power'),
+                           icon='bolt', testid='room-tab-power')
+            with ui.tab_panels(_tabs,
+                               value=state.get('room_props_tab', 'info')) \
+                    .classes('w-full'):
+                with ui.tab_panel('info'):
+                    site = next((x for x in (cache['sites'] or [])
+                                 if x['id'] == room['site_id']), None)
+                    racks_here = [k for k in (_fetch('/dcim/racks',
                                         params={'room_id': room['id']})
                                   or [])]
-        is_dc = room['kind'] == 'datacenter'
-        ui.label(room['name']).classes('card-title')
-        with ui.row().classes('w-full items-center gap-1'):
-            # The kind is FIRST-CLASS: an amber "Salle" house or a blue
-            # "Datacenter" cabinet — the same shape/color pair as the
-            # tree icon and the map pin.
-            ui.html(_DC_LABEL_ICON if is_dc else _ROOM_LABEL_ICON) \
-                .style('display:inline-flex;line-height:0;')
-            _badge(t('dcim.kind.' + room['kind']),
-                   'badge-info' if is_dc else 'badge-warning')
-        with ui.element('div').style(
-                'background:var(--faint);border-radius:6px;'
-                'padding:8px 10px;margin:10px 0;'
-                'display:flex;flex-direction:column;gap:4px;') \
-                .classes('w-full'):
-            for label, value in (
-                    (t('dcim.col.room'), site['name'] if site else '—'),
-                    (t('dcim.col.kind'), t('dcim.kind.' + room['kind'])),
-                    (t('dcim.col.racks'), str(len(racks_here)))):
-                with ui.row().classes('w-full justify-between items-center'):
-                    ui.label(label).classes('text-xs text-muted')
-                    ui.label(str(value)).classes('text-xs') \
-                        .style('font-weight:500;text-align:right;'
-                               'overflow:hidden;text-overflow:ellipsis;'
-                               'white-space:nowrap;max-width:60%;')
+                    ui.label(room['name']).classes('card-title')
+                    with ui.row().classes('w-full items-center gap-1'):
+                        ui.html(_ROOM_LABEL_ICON) \
+                            .style('display:inline-flex;line-height:0;')
+                        _badge(t('dcim.kind.room'), 'badge-warning')
+                    with ui_kit.tag(ui.element('div'), testid='room-summary') \
+                            .style(
+                            'background:var(--faint);border-radius:6px;'
+                            'padding:8px 10px;margin:10px 0;'
+                            'display:flex;flex-direction:column;gap:4px;') \
+                            .classes('w-full'):
+                        for label, value in room_summary_rows(
+                                room, site['name'] if site else None,
+                                len(racks_here)):
+                            with ui.row().classes('w-full justify-between items-center'):
+                                ui.label(label).classes('text-xs text-muted')
+                                ui.label(str(value)).classes('text-xs') \
+                                    .style('font-weight:500;text-align:right;'
+                                           'overflow:hidden;text-overflow:ellipsis;'
+                                           'white-space:nowrap;max-width:60%;')
 
-        # Named stocks attached to this room (admin can add/delete);
-        # devices placed in them can only be racked by rooms of the
-        # SAME site (backend-enforced).
-        _stocks_section(cache, room, admin, on_change=props_panel.refresh)
+                    # Named stocks attached to this room (admin can add/delete);
+                    # devices placed in them can only be racked by rooms of the
+                    # SAME site (backend-enforced).
+                    _stocks_section(cache, room, admin, on_change=props_panel.refresh)
 
-        ui.label(t('dcim.col.name')).classes('field-label')
-        name = ui_kit.input(value=room['name']) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.kind')).classes('field-label')
-        kind = ui_kit.select(
-            {'room': t('dcim.kind.room'),
-             'datacenter': t('dcim.kind.datacenter')},
-            value=room['kind']) \
-            .props('outlined dense').classes('w-full')
-        ui.label(t('dcim.col.address')).classes('field-label')
-        # AUTOGROW + .address-area: same recipe as the room dialog —
-        # the box grows WITH its content, minimum 3 lines (the CSS
-        # rule; Quasar's autogrow ignores the `rows` prop).
-        address = ui.textarea(value=room.get('address') or '') \
-            .props('outlined dense autogrow') \
-            .classes('w-full address-area')
-        # pastel-orange + tooltip when the address geocodes far from the
-        # room's pin (async, cached geocode)
-        asyncio.create_task(mark_address_mismatch(address, room))
+                    ui.label(t('dcim.col.name')).classes('field-label')
+                    name = ui_kit.input(value=room['name']) \
+                        .props('outlined dense').classes('w-full')
+                    ui.label(t('dcim.col.address')).classes('field-label')
+                    # AUTOGROW + .address-area: same recipe as the room dialog —
+                    # the box grows WITH its content, minimum 3 lines (the CSS
+                    # rule; Quasar's autogrow ignores the `rows` prop).
+                    address = ui.textarea(value=room.get('address') or '') \
+                        .props('outlined dense autogrow') \
+                        .classes('w-full address-area')
+                    # pastel-orange + tooltip when the address geocodes far from the
+                    # room's pin (async, cached geocode)
+                    asyncio.create_task(mark_address_mismatch(address, room))
 
-        _init = {'name': room['name'], 'kind': room['kind'],
-                 'address': room.get('address') or ''}
+                    _init = {'name': room['name'],
+                             'address': room.get('address') or ''}
 
-        def _sync() -> None:
-            dirty = (name.value != _init['name']
-                     or kind.value != _init['kind']
-                     or (address.value or '') != _init['address'])
-            (save_btn.enable if dirty else save_btn.disable)()
+                    def _sync() -> None:
+                        dirty = (name.value != _init['name']
+                                 or (address.value or '') != _init['address'])
+                        (save_btn.enable if dirty else save_btn.disable)()
 
-        def _save() -> None:
-            updated = _write('put', f"/dcim/rooms/{room['id']}",
-                             json={'name': name.value.strip(),
-                                   'kind': kind.value,
-                                   'address': (address.value or '').strip()
-                                   or None})
-            if updated:
-                push_edit('put', f"/dcim/rooms/{room['id']}", {
-                    'name': _init['name'], 'kind': _init['kind'],
-                    'address': _init['address']})
-                # the re-render below must show the NEW kind at once,
-                # not the pre-save cache until the next SSE
-                _patch_cache('rooms', updated)
-                notify(t('dcim.saved'), type='positive')
-                _refresh_sites()
-                # an edited address re-pins the room (the backend
-                # geocodes it): fly the map to the new spot in map mode
-                m = state.get('map_el')
-                if (state.get('middle_mode') == 'map' and m is not None
-                        and m.is_initialized
-                        and updated.get('latitude') is not None):
-                    mv = state.get('map_view')
-                    z = float(mv[1]) if mv and mv[1] else 15.0
-                    m.run_map_method(
-                        'flyTo', (updated['latitude'], updated['longitude']),
-                        z)
+                    def _save() -> None:
+                        updated = _write('put', f"/dcim/rooms/{room['id']}",
+                                         json={'name': name.value.strip(),
+                                               'address': (address.value or '').strip()
+                                               or None})
+                        if updated:
+                            push_edit('put', f"/dcim/rooms/{room['id']}", {
+                                'name': _init['name'],
+                                'address': _init['address']})
+                            # the re-render below must show the NEW kind at once,
+                            # not the pre-save cache until the next SSE
+                            _patch_cache('rooms', updated)
+                            notify(t('dcim.saved'), type='positive')
+                            _refresh_sites()
+                            # an edited address re-pins the room (the backend
+                            # geocodes it): fly the map to the new spot in map mode
+                            m = state.get('map_el')
+                            if (state.get('middle_mode') == 'map' and m is not None
+                                    and m.is_initialized
+                                    and updated.get('latitude') is not None):
+                                mv = state.get('map_view')
+                                z = float(mv[1]) if mv and mv[1] else 15.0
+                                m.run_map_method(
+                                    'flyTo', (updated['latitude'], updated['longitude']),
+                                    z)
 
-        with ui.element('div').classes(
-                'card-footer justify-between' if admin
-                else 'card-footer justify-end') \
-                .style('flex-wrap:nowrap;' if admin else ''):
-            if admin:
-                async def _delete_this_room() -> None:
-                    await _delete_room_flow(room)
+                    with ui.element('div').classes(
+                            'card-footer justify-between' if admin
+                            else 'card-footer justify-end') \
+                            .style('flex-wrap:nowrap;' if admin else ''):
+                        if admin:
+                            async def _delete_this_room() -> None:
+                                await _delete_room_flow(room)
 
-                ui_kit.button(t('dcim.delete'), icon='delete',
-                          on_click=_delete_this_room) \
-                    .props('no-caps outline color=negative') \
-                    .classes('button button-ghost')
-            save_btn = ui_kit.button(t('common.save'), icon='save',
-                                 on_click=_save) \
-                .props('no-caps').classes('button button-primary')
-        save_btn.disable()
-        if not admin:
-            name.disable()
-            kind.disable()
-            address.disable()
-            save_btn.set_visibility(False)
-        name.on_value_change(lambda _e: _sync())
-        kind.on_value_change(lambda _e: _sync())
-        address.on_value_change(lambda _e: _sync())
+                            ui_kit.button(t('dcim.delete'), icon='delete',
+                                      on_click=_delete_this_room) \
+                                .props('no-caps outline color=negative') \
+                                .classes('button button-ghost')
+                        save_btn = ui_kit.button(t('common.save'), icon='save',
+                                             on_click=_save) \
+                            .props('no-caps').classes('button button-primary')
+                    save_btn.disable()
+                    if not admin:
+                        name.disable()
+                        address.disable()
+                        save_btn.set_visibility(False)
+                    name.on_value_change(lambda _e: _sync())
+                    address.on_value_change(lambda _e: _sync())
+
+                with ui.tab_panel('power'):
+                    # the room's electrical SOURCES (A/B) — the PDU feeds of
+                    # the racks plug into them
+                    _room_sources_card(room, admin,
+                                       on_change=props_panel.refresh)
 
     def _stock_props_card(stock: dict) -> None:
         """Selected-stock properties (treeview stock row): summary

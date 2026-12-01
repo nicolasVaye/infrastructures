@@ -58,7 +58,8 @@ def _lib_match(kind: str, brand: str, model_name: str) -> dict | None:
 def _lib_url(entry: dict | None, face: str) -> str | None:
     if not entry:
         return None
-    return f"/assets/dcim/{entry['files'][face]}"
+    f = (entry.get('files') or {}).get(face)
+    return f"/assets/dcim/{f}" if f else None
 
 
 _CATEGORIES = {
@@ -2168,10 +2169,6 @@ def _icon_for(kind: str, moving: bool, has_stock: bool = False) -> str:
     if kind == 'site':
         html, size, anchor = ((_SITE_MOVING, [36, 36], [18, 18]) if moving
                               else (_SITE_PIN, [30, 30], [15, 15]))
-    elif kind == 'room_dc':
-        html, size, anchor = ((_DATACENTER_MOVING, [36, 36], [18, 18])
-                              if moving
-                              else (_DATACENTER_PIN, [28, 28], [14, 14]))
     else:
         html, size, anchor = ((_ROOM_MOVING, [28, 28], [14, 14]) if moving
                               else (_ROOM_PIN, [28, 28], [14, 14]))

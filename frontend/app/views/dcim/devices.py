@@ -157,6 +157,20 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
             t('dcim.col.status'),
             ['active', 'stock', 'maintenance', 'decommissioned'],
             d['status'] if d else 'active')
+        # Power mounting (PDU phase): which face of the rack, which rear
+        # side for 0U vertical PDUs, and which feed the PDU inlet uses.
+        face = dlg.select(
+            t('dcim.col.face'),
+            {'front': t('dcim.face.front_v'), 'rear': t('dcim.face.rear_v')},
+            (d.get('face') or 'front') if d else 'front')
+        side = dlg.select(
+            t('dcim.col.side'),
+            {'': '', 'left': t('dcim.side.left'), 'right': t('dcim.side.right')},
+            (d.get('side') or '') if d else '')
+        feed = dlg.select(
+            t('dcim.col.feed'),
+            {'': '', 'A': t('dcim.feed.A'), 'B': t('dcim.feed.B')},
+            (d.get('feed') or '') if d else '')
         owner = dlg.select(
             t('dcim.col.owner'),
             {'operator': t('dcim.owner.operator'),
@@ -166,6 +180,9 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                                d.get('owner_tenant_id') if d else None)
         cost = dlg.number(t('dcim.col.cost'),
                           d.get('acquisition_cost') if d else None)
+        max_power = dlg.number(t('dcim.col.max_power_w'),
+                               d.get('max_power_w') if d else None,
+                               min=0, step=50)
 
         def _save():
             payload = {
@@ -180,6 +197,10 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                 'owner_tenant_id': int(tenant_id.value)
                 if owner.value == 'tenant' else None,
                 'acquisition_cost': cost.value,
+                'face': face.value or 'front',
+                'side': side.value or None,
+                'feed': feed.value or None,
+                'max_power_w': max_power.value,
             }
             if d:
                 ok = _call('patch', f"/dcim/devices/{d['id']}", json=payload)
@@ -191,7 +212,10 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                         'stock_id': d.get('stock_id'), 'status': d['status'],
                         'owner_type': d['owner_type'],
                         'owner_tenant_id': d.get('owner_tenant_id'),
-                        'acquisition_cost': d.get('acquisition_cost')})
+                        'acquisition_cost': d.get('acquisition_cost'),
+                        'face': d.get('face') or 'front',
+                        'side': d.get('side'), 'feed': d.get('feed'),
+                        'max_power_w': d.get('max_power_w')})
             else:
                 payload['device_model_id'] = model.value
                 created = _write('post', '/dcim/devices', json=payload)
@@ -203,7 +227,7 @@ def devices_tab(_attachments_dialog, _dialog_scope, admin, cache,
                 notify(t('dcim.saved'), type='positive')
 
         dlg.track(model, hostname, serial, rack, pos, stock, status,
-                  owner, tenant_id, cost)
+                  face, side, feed, owner, tenant_id, cost, max_power)
         dlg.footer(_save,
                    save_label=None if d else t('common.create'))
         dlg.open()

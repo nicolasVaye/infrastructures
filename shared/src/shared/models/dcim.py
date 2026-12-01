@@ -37,7 +37,6 @@ class SiteOut(BaseModel):
 class RoomCreate(BaseModel):
     site_id: int
     name: str = Field(min_length=1, max_length=128)
-    kind: str = Field(default="room", pattern="^(room|datacenter)$")
     # Physical address of the room (moved from sites, v8.24).
     address: str | None = Field(default=None, max_length=255)
     latitude: float | None = None
@@ -53,7 +52,6 @@ class RoomCreate(BaseModel):
 
 class RoomUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=128)
-    kind: str | None = Field(default=None, pattern="^(room|datacenter)$")
     address: str | None = Field(default=None, max_length=255)
     latitude: float | None = None
     longitude: float | None = None
@@ -88,7 +86,6 @@ class RoomOut(BaseModel):
     id: int
     site_id: int
     name: str
-    kind: str
     address: str | None = None
     latitude: float | None = None
     longitude: float | None = None
@@ -119,7 +116,7 @@ class RackModelOut(RackModelCreate):
 
 
 class DeviceModelCreate(BaseModel):
-    category: str = Field(pattern="^(server|switch|storage|patchpanel|router|other)$")
+    category: str = Field(pattern="^(server|switch|storage|patchpanel|router|pdu|other)$")
     brand: str = Field(min_length=1, max_length=64)
     model_name: str = Field(min_length=1, max_length=128)
     height_u: int = Field(default=1, gt=0, le=60)
@@ -127,6 +124,9 @@ class DeviceModelCreate(BaseModel):
     depth_mm: int | None = None
     power_supplies: int | None = None
     psu_watts: int | None = None
+    # PDU models only: number of outlets (sockets) on the unit — the
+    # graphical rear view draws one clickable dot per outlet.
+    outlet_count: int | None = Field(default=None, ge=0, le=64)
     specs: dict | None = None
 
 
@@ -151,7 +151,7 @@ class RackModelUpdate(BaseModel):
 
 
 class DeviceModelUpdate(BaseModel):
-    category: str | None = Field(default=None, pattern="^(server|switch|storage|patchpanel|router|other)$")
+    category: str | None = Field(default=None, pattern="^(server|switch|storage|patchpanel|router|pdu|other)$")
     brand: str | None = Field(default=None, min_length=1, max_length=64)
     model_name: str | None = Field(default=None, min_length=1, max_length=128)
     height_u: int | None = Field(default=None, gt=0, le=60)
@@ -159,6 +159,7 @@ class DeviceModelUpdate(BaseModel):
     depth_mm: int | None = None
     power_supplies: int | None = None
     psu_watts: int | None = None
+    outlet_count: int | None = Field(default=None, ge=0, le=64)
     specs: dict | None = None
 
 
@@ -182,6 +183,8 @@ class RackCreate(BaseModel):
     owner_tenant_id: int | None = None
     status: str = Field(default="active", pattern="^(active|reserved|decommissioned|zrr)$")
     acquisition_cost: float | None = None
+    # Max electrical power the rack may draw (A+B), in watts.
+    max_power_w: float | None = Field(default=None, ge=0)
     # Position on the room's 2D plan (meters, top-left corner); x and y
     # must be provided together. rotation: 0 | 90 | 180 | 270.
     x_m: float | None = Field(default=None, ge=0)
@@ -195,6 +198,7 @@ class RackUpdate(BaseModel):
     owner_tenant_id: int | None = None
     status: str | None = Field(default=None, pattern="^(active|reserved|decommissioned|zrr)$")
     acquisition_cost: float | None = None
+    max_power_w: float | None = Field(default=None, ge=0)
     x_m: float | None = Field(default=None, ge=0)
     y_m: float | None = Field(default=None, ge=0)
     rotation: int | None = None
@@ -211,6 +215,7 @@ class RackOut(BaseModel):
     owner_tenant_id: int | None = None
     status: str
     acquisition_cost: float | None = None
+    max_power_w: float | None = None
     x_m: float | None = None
     y_m: float | None = None
     rotation: int | None = None
@@ -262,6 +267,20 @@ class DeviceCreate(BaseModel):
     owner_tenant_id: int | None = None
     status: str = Field(default="active", pattern="^(active|stock|maintenance|decommissioned)$")
     acquisition_cost: float | None = None
+    # Which face of the rack the device is mounted on: 'front' (default,
+    # occupies U slots — the occupancy endpoint counts only those) or
+    # 'rear' (PDU-style: rendered on the rear elevation; with `side` set
+    # it is drawn as a full-height vertical bar and needs no U position).
+    face: str = Field(default="front", pattern="^(front|rear)$")
+    # Rear 0U vertical PDUs: which side of the rear face ('left'|'right').
+    side: str | None = Field(default=None, pattern="^(left|right)$")
+    # PDU devices only: which rack power feed ('A'|'B') the PDU inlet is
+    # plugged into — drives the color of its outlets and the per-feed
+    # utilization gauge.
+    feed: str | None = Field(default=None, pattern="^(A|B)$")
+    # Rated max power of the device in watts (PDU: outlet rating; server:
+    # PSU rating). Used by the rack power utilization view.
+    max_power_w: float | None = Field(default=None, ge=0)
     specs: dict | None = None
 
 
@@ -275,6 +294,10 @@ class DeviceUpdate(BaseModel):
     owner_tenant_id: int | None = None
     status: str | None = Field(default=None, pattern="^(active|stock|maintenance|decommissioned)$")
     acquisition_cost: float | None = None
+    face: str | None = Field(default=None, pattern="^(front|rear)$")
+    side: str | None = Field(default=None, pattern="^(left|right)$")
+    feed: str | None = Field(default=None, pattern="^(A|B)$")
+    max_power_w: float | None = Field(default=None, ge=0)
     specs: dict | None = None
 
 
@@ -292,6 +315,10 @@ class DeviceOut(BaseModel):
     owner_tenant_id: int | None = None
     status: str
     acquisition_cost: float | None = None
+    face: str = "front"
+    side: str | None = None
+    feed: str | None = None
+    max_power_w: float | None = None
     specs: dict | None = None
     height_u: int
     created_at: datetime
@@ -319,6 +346,197 @@ class DeviceOut(BaseModel):
             d.setdefault("height_u", dm.height_u)
             return d
         return v
+
+
+# -- power: panels, feeds, connections (NetBox-lite) --------------------------
+# NetBox models PowerPanel -> PowerFeed (per rack, side A/B) -> cable -> PDU
+# power port -> PDU power outlets -> cable -> device power ports. Here the
+# cable objects are SHORTCUT to a direct edge: power_connections
+# (pdu outlet_index -> device psu_index); the path device->PDU->feed->panel
+# is a single join.
+
+
+class PowerPanelCreate(BaseModel):
+    site_id: int
+    name: str = Field(min_length=1, max_length=128)
+
+
+class PowerPanelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    site_id: int | None = None
+
+
+class RoomPowerSourceCreate(BaseModel):
+    room_id: int
+    # 'A' | 'B' — at most two sources per room (unique room+side)
+    side: str = Field(pattern="^(A|B)$")
+    label: str | None = Field(default=None, max_length=128)
+    # 'primary' | 'redundant' (NetBox PowerFeed.type)
+    type: str = Field(default="primary", pattern="^(primary|redundant)$")
+    # 'ac' | 'dc' (NetBox PowerFeed.supply)
+    supply: str = Field(default="ac", pattern="^(ac|dc)$")
+    # fed by a UPS
+    ups: bool = False
+    # rated max power of the source in watts; NULL = unknown
+    max_power_w: float | None = Field(default=None, ge=0)
+
+
+class RoomPowerSourceUpdate(BaseModel):
+    label: str | None = Field(default=None, max_length=128)
+    side: str | None = Field(default=None, pattern="^(A|B)$")
+    type: str | None = Field(default=None, pattern="^(primary|redundant)$")
+    supply: str | None = Field(default=None, pattern="^(ac|dc)$")
+    ups: bool | None = None
+    max_power_w: float | None = Field(default=None, ge=0)
+
+
+class RoomPowerSourceOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    room_id: int
+    side: str
+    label: str | None = None
+    type: str
+    supply: str
+    ups: bool
+    max_power_w: float | None = None
+    created_at: datetime
+
+
+class PowerPanelOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    site_id: int
+    name: str
+    created_at: datetime
+
+
+class PowerFeedCreate(BaseModel):
+    """One power feed from a panel to a rack, on side 'A' or 'B'
+    (primary / redundant). At most one feed per (rack, side)."""
+
+    panel_id: int
+    rack_id: int
+    side: str = Field(pattern="^(A|B)$")
+    name: str | None = Field(default=None, max_length=128)
+    voltage: int | None = Field(default=230, gt=0)
+    amperage: float | None = Field(default=32.0, gt=0)
+    phase: str = Field(default="single", pattern="^(single|three)$")
+    # Max safe utilization of the feed, % of voltage*amperage (80% rule).
+    max_utilization: int = Field(default=80, gt=0, le=100)
+
+
+class PowerFeedUpdate(BaseModel):
+    panel_id: int | None = None
+    side: str | None = Field(default=None, pattern="^(A|B)$")
+    name: str | None = Field(default=None, max_length=128)
+    voltage: int | None = Field(default=None, gt=0)
+    amperage: float | None = Field(default=None, gt=0)
+    phase: str | None = Field(default=None, pattern="^(single|three)$")
+    max_utilization: int | None = Field(default=None, gt=0, le=100)
+
+
+class PowerFeedOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    panel_id: int
+    rack_id: int
+    side: str
+    name: str | None = None
+    voltage: int | None = None
+    amperage: float | None = None
+    phase: str = "single"
+    max_utilization: int = 80
+    panel_name: str | None = None
+    created_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _denorm_panel(cls, v):
+        if isinstance(v, dict):
+            return v
+        panel = v.__dict__.get("panel")
+        if panel is not None:
+            d = dict(v.__dict__)
+            d.setdefault("panel_name", panel.name)
+            return d
+        return v
+
+
+class PowerConnectionCreate(BaseModel):
+    """One power edge: outlet `outlet_index` of PDU `pdu_id` feeds PSU
+    `psu_index` of `device_id` — all in the same rack. An outlet and a PSU
+    accept at most ONE connection (uniqueness enforced 409)."""
+
+    rack_id: int
+    pdu_id: int
+    outlet_index: int = Field(ge=1, le=64)
+    device_id: int
+    psu_index: int = Field(ge=1, le=8)
+
+
+class PowerConnectionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    rack_id: int
+    pdu_id: int
+    outlet_index: int
+    device_id: int
+    psu_index: int
+    feed: str | None = None  # denormalized from the PDU's feed (color)
+    created_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _denorm_feed(cls, v):
+        if isinstance(v, dict):
+            return v
+        pdu = v.__dict__.get("pdu")
+        if pdu is not None:
+            d = dict(v.__dict__)
+            d.setdefault("feed", pdu.feed)
+            return d
+        return v
+
+
+class RackPowerPduOut(BaseModel):
+    """A PDU racked in the rack, as seen by the rear view."""
+
+    device_id: int
+    hostname: str | None = None
+    side: str | None = None
+    feed: str | None = None
+    outlet_count: int
+    rack_position_start: int | None = None
+    connected_outlets: list[int] = []
+    max_power_w: float | None = None  # rated power of the PDU itself
+
+
+class RackFeedUtilization(BaseModel):
+    side: str
+    feed_id: int | None = None
+    label: str
+    watts: float
+    capacity_w: float
+    pct: float
+    # room power source of this side (None = not defined)
+    source: "RoomPowerSourceOut | None" = None
+
+
+class RackPowerOut(BaseModel):
+    """Everything the graphical rear view needs in ONE request."""
+
+    rack_id: int
+    rack_max_power_w: float | None = None  # from the rack record
+    sources: list[RoomPowerSourceOut] = []  # room-level A/B sources
+    feeds: list[PowerFeedOut]
+    pdus: list[RackPowerPduOut]
+    connections: list[PowerConnectionOut]
+    utilization: list[RackFeedUtilization]
 
 
 # -- attachments --------------------------------------------------------------

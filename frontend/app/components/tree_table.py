@@ -73,19 +73,20 @@ TREE_NAME_SLOT = '''
                                           || props.row.expand_tip)
                                        : props.row.expand_tip }}</q-tooltip>
             </q-icon>
-            <span v-if="props.row.icon_html" v-html="props.row.icon_html"
-                  style="display:inline-flex;line-height:0;"></span>
-            <span v-else-if="props.row.picto"
-                  style="position:relative;display:inline-flex;flex-shrink:0;">
-                <span :style="'width:8px;height:14px;background:'
+            <span style="position:relative;display:inline-flex;flex-shrink:0;">
+                <span v-if="props.row.icon_html" v-html="props.row.icon_html"
+                      style="display:inline-flex;line-height:0;"></span>
+                <span v-else-if="props.row.picto"
+                      :style="'width:8px;height:14px;background:'
                               + (props.row.picto.bg || 'var(--accent)')
                               + ';border:1px solid '
                               + (props.row.picto.border || 'var(--border)')
                               + ';border-radius:2px;display:inline-block;'"></span>
                 <span v-if="props.row.dot"
-                      style="position:absolute;top:-3px;right:-4px;width:6px;
-                             height:6px;border-radius:50%;background:#22c55e;
-                             border:1px solid #fff;"></span>
+                      :style="'position:absolute;top:-3px;right:-4px;width:7px;'
+                              + 'height:7px;border-radius:50%;background:'
+                              + (props.row.dot_color || '#22c55e')
+                              + ';border:1px solid #fff;'"></span>
             </span>
             <span :class="props.row.name_class || 'text-sm'">{{
                 props.row.name }}</span>
@@ -108,12 +109,29 @@ TREE_INFO_SLOT = '''
           :class="props.row.draggable ? 'dcim-drag-dev' : ''"
           :draggable="!!props.row.draggable"
           :data-rack-h="props.row.rack_h != null ? String(props.row.rack_h) : null"
-          @dragstart="$parent.$emit('rowdragstart', props.row)">{{ props.value }}</q-td>
+          @dragstart="$parent.$emit('rowdragstart', props.row)">
+        <span v-if="props.row.gauge != null" data-tree-gauge
+              style="display:inline-block;width:46px;height:7px;
+                     background:var(--faint);border-radius:4px;
+                     overflow:hidden;vertical-align:middle;">
+            <span :style="'display:block;height:100%;width:'
+                          + Math.min(100, Math.max(0, props.row.gauge)) + '%;'
+                          + 'background:' + (props.row.gauge >= 80 ? '#ef4444'
+                                           : props.row.gauge >= 60 ? '#f59e0b'
+                                           : '#22c55e') + ';'"></span>
+            <q-tooltip v-if="props.row.gauge_tip">{{ props.row.gauge_tip }}</q-tooltip>
+        </span>
+        <span v-else-if="props.row.info_tip">{{ props.value }}
+            <q-tooltip>{{ props.row.info_tip }}</q-tooltip>
+        </span>
+        <template v-else>{{ props.value }}</template>
+    </q-td>
 '''
 
 
 def tree_table(rows: list, columns: list, handlers: dict,
-               css_classes: str = 'w-full dcim-table'):
+               css_classes: str = 'w-full dcim-table',
+               info_column: str = 'info'):
     """One emulated-tree ui.table: flat rows, pagination disabled (a
     branch must never end up on a separate page from its parent) and the
     generic name slot. ``handlers`` maps event names to the page's own
@@ -126,8 +144,8 @@ def tree_table(rows: list, columns: list, handlers: dict,
     tbl = ui_kit.table(columns=columns, rows=rows, row_key='uid',
                    pagination=0).classes(css_classes)
     tbl.add_slot('body-cell-name', TREE_NAME_SLOT)
-    if any(c.get('name') == 'info' for c in columns):
-        tbl.add_slot('body-cell-info', TREE_INFO_SLOT)
+    if any(c.get('name') == info_column for c in columns):
+        tbl.add_slot(f'body-cell-{info_column}', TREE_INFO_SLOT)
     for event, handler in handlers.items():
         tbl.on(event, handler)
     return tbl

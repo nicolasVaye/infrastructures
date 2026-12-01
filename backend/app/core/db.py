@@ -6,7 +6,8 @@ import secrets
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Index, String, Text, event, text
+from sqlalchemy import (JSON, DateTime, ForeignKey, Index, String, Text,
+                        UniqueConstraint, event, false, text)
 from sqlalchemy.ext.asyncio import (AsyncEngine, AsyncSession,
                                     async_sessionmaker, create_async_engine)
 from sqlalchemy.orm import (DeclarativeBase, Mapped, mapped_column,
@@ -482,8 +483,6 @@ class RoomRecord(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    # 'room' (technical room) or 'datacenter'
-    kind: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'room'"))
     # Physical address of the ROOM (moved from sites, v8.24): a site is
     # just a group, each room sits at its own place.
     address: Mapped[str | None] = mapped_column(String(255))
@@ -542,6 +541,9 @@ class DeviceModelRecord(Base):
     depth_mm: Mapped[int | None] = mapped_column()
     power_supplies: Mapped[int | None] = mapped_column()
     psu_watts: Mapped[int | None] = mapped_column()
+    # PDU models only: number of outlets (sockets) — one clickable dot
+    # per outlet in the graphical rear view.
+    outlet_count: Mapped[int | None] = mapped_column()
     specs: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
@@ -570,6 +572,9 @@ class RackRecord(Base):
     # active | reserved | decommissioned
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default=text("'active'"))
     acquisition_cost: Mapped[float | None] = mapped_column()
+    # Max electrical power the rack may draw (feeds A+B combined), in
+    # watts. Nullable: when unset the utilization gauge shows watts only.
+    max_power_w: Mapped[float | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
     # timestamp (the row is restorable via POST .../restore — Ctrl+Z undo);
@@ -629,6 +634,18 @@ class DeviceRecord(Base):
     # Cost for the operator (purchase price); the billed cost to the client
     # lives in the contracts/contract_lines tables (roadmap A-bis).
     acquisition_cost: Mapped[float | None] = mapped_column()
+    # Power/mounting (v8.x power phase): 'front' (default — occupies U slots,
+    # counted by the occupancy endpoint) or 'rear' (drawn on the rear
+    # elevation; with side set, a full-height 0U vertical bar, no U needed).
+    face: Mapped[str] = mapped_column(String(8), nullable=False,
+                                       server_default=text("'front'"))
+    side: Mapped[str | None] = mapped_column(String(8))   # left | right
+    # PDU devices only: rack feed ('A'|'B') the PDU inlet is plugged into.
+    feed: Mapped[str | None] = mapped_column(String(1))
+    # Rated max power of the device in watts (PDU: rating of its outlets;
+    # server: PSU rating). Nullable — the power view compares the sum of
+    # connected devices against the rack/feed capacity.
+    max_power_w: Mapped[float | None] = mapped_column()
     specs: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # Soft delete (v8.25): NULL = alive. DELETE endpoints only set this
@@ -643,6 +660,45 @@ class DeviceRecord(Base):
     @property
     def height_u(self) -> int:
         return self.device_model.height_u
+
+
+class RoomPowerSourceRecord(Base):
+    """Electrical power SOURCE of a room — at most two, side 'A'/'B'
+    (unique per room). A rack PDU with feed='A' is plugged into the
+    room's source A. max_power_w NULL = unknown rating."""
+
+    __tablename__ = "room_power_sources"
+    __table_args__ = (
+        # PARTIAL unique index: soft-deleted rows (deleted_at set) must NOT
+        # block re-creating a source on the same side — a plain
+        # UniqueConstraint would keep occupying (room_id, side) forever.
+        Index("uq_room_power_sources_room_side_alive", "room_id", "side",
+              unique=True,
+              postgresql_where=text("deleted_at IS NULL"),
+              sqlite_where=text("deleted_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    room_id: Mapped[int] = mapped_column(ForeignKey("rooms.id"),
+                                         nullable=False, index=True)
+    side: Mapped[str] = mapped_column(String(1), nullable=False)  # A | B
+    label: Mapped[str | None] = mapped_column(String(128))
+    # 'primary' | 'redundant' (NetBox PowerFeed.type)
+    type: Mapped[str] = mapped_column(String(16), nullable=False,
+                                      server_default=text("'primary'"))
+    # 'ac' | 'dc' (NetBox PowerFeed.supply)
+    supply: Mapped[str] = mapped_column(String(8), nullable=False,
+                                        server_default=text("'ac'"))
+    # fed by a UPS (NetBox models the UPS as equipment upstream of the
+    # panel; here a pragmatic flag on the source)
+    ups: Mapped[bool] = mapped_column(nullable=False,
+                                      server_default=false())
+    max_power_w: Mapped[float | None] = mapped_column()
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # Soft delete like the other DCIM rows (undo = POST .../restore)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    room: Mapped["RoomRecord"] = relationship()
 
 
 class AttachmentRecord(Base):
@@ -701,6 +757,83 @@ async def get_session() -> AsyncIterator[AsyncSession]:
             raise
 
 
+# -- power (v8.x power phase: panels, feeds, connections) ---------------------
+# NetBox-lite (see shared.models.dcim): PowerPanel -> PowerFeed (per rack,
+# side A/B) and power_connections edges (PDU outlet -> device PSU) replace
+# NetBox's cable objects — the path device->PDU->feed->panel is one join.
+
+
+class PowerPanelRecord(Base):
+    """An electrical panel (tableau électrique) of a site — the furthest
+    upstream power element we model (like NetBox's PowerPanel)."""
+
+    __tablename__ = "power_panels"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    site: Mapped["SiteRecord"] = relationship(lazy="joined")
+    feeds: Mapped[list["PowerFeedRecord"]] = relationship(back_populates="panel")
+
+
+class PowerFeedRecord(Base):
+    """One feed from a panel to a rack on side 'A' or 'B' (primary /
+    redundant). At most one feed per (rack, side)."""
+
+    __tablename__ = "power_feeds"
+    __table_args__ = (
+        UniqueConstraint("rack_id", "side", name="uq_feed_rack_side"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    panel_id: Mapped[int] = mapped_column(ForeignKey("power_panels.id"), nullable=False, index=True)
+    rack_id: Mapped[int] = mapped_column(ForeignKey("racks.id"), nullable=False, index=True)
+    side: Mapped[str] = mapped_column(String(1), nullable=False)  # A | B
+    name: Mapped[str | None] = mapped_column(String(128))
+    voltage: Mapped[int | None] = mapped_column()
+    amperage: Mapped[float | None] = mapped_column()
+    phase: Mapped[str] = mapped_column(String(16), nullable=False, server_default=text("'single'"))
+    max_utilization: Mapped[int] = mapped_column(nullable=False, server_default=text("80"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    panel: Mapped["PowerPanelRecord"] = relationship(lazy="joined", back_populates="feeds")
+    rack: Mapped["RackRecord"] = relationship()
+
+
+class PowerConnectionRecord(Base):
+    """One power edge: outlet `outlet_index` of PDU `pdu_id` feeds PSU
+    `psu_index` of `device_id`, all in the same rack. An outlet and a PSU
+    accept at most ONE connection. Links are HARD-deleted (no undo): they
+    are pure edges, unlike the DCIM entities above."""
+
+    __tablename__ = "power_connections"
+    __table_args__ = (
+        UniqueConstraint("pdu_id", "outlet_index", name="uq_conn_outlet"),
+        UniqueConstraint("device_id", "psu_index", name="uq_conn_psu"),
+        Index("ix_conn_rack", "rack_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    rack_id: Mapped[int] = mapped_column(ForeignKey("racks.id", ondelete="CASCADE"),
+                                          nullable=False)
+    pdu_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"),
+                                         nullable=False)
+    outlet_index: Mapped[int] = mapped_column(nullable=False)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id", ondelete="CASCADE"),
+                                            nullable=False)
+    psu_index: Mapped[int] = mapped_column(nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    pdu: Mapped["DeviceRecord"] = relationship(lazy="joined",
+                                               foreign_keys=[pdu_id])
+    device: Mapped["DeviceRecord"] = relationship(lazy="joined",
+                                                  foreign_keys=[device_id])
+
+
 # -- soft delete ---------------------------------------------------------------
 # Every SELECT on a soft-deletable record automatically excludes rows with
 # deleted_at set (with_loader_criteria applies to session.get() too —
@@ -708,7 +841,8 @@ async def get_session() -> AsyncIterator[AsyncSession]:
 # ``.execution_options(include_deleted=True)`` — used by the /restore
 # endpoints and the delete endpoints themselves.
 
-SOFT_DELETABLE = (SiteRecord, RoomRecord, RackRecord, StockRecord, DeviceRecord)
+SOFT_DELETABLE = (SiteRecord, RoomRecord, RackRecord, StockRecord, DeviceRecord,
+                  PowerPanelRecord, PowerFeedRecord, RoomPowerSourceRecord)
 
 
 @event.listens_for(OrmSession, "do_orm_execute")

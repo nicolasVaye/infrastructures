@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import math
 from pathlib import Path
 
@@ -13,7 +14,6 @@ from nicegui import app, ui
 import ui_kit
 from nicegui.elements.tooltip import Tooltip
 
-from components.dialogs import confirm_dialog
 from components.edit_dialog import EditDialog
 from components.notifications import dismiss_toast, notify, notify_ongoing
 from core.database import get_session
@@ -123,6 +123,44 @@ box-shadow: inset 0 0 0 3px #ef4444 !important;
 position: relative;
 z-index: 2;
 }
+/* power cabling (rear view): PSU dots on device blocks, outlet dots on
+   the PDU bars, and SVG cables drawn across the elevation row */
+.psu-dot, .outlet-dot {
+width: 11px; height: 11px; border-radius: 50%;
+border: 1.5px solid var(--bg, #fff);
+box-sizing: border-box; flex: none;
+}
+.psu-dot { cursor: default; }
+.outlet-dot, .psu-dot.clickable { cursor: pointer; }
+.psu-dot.free, .outlet-dot.free { background: #9ca3af; }
+.psu-dot.feed-A, .outlet-dot.feed-A, .power-line.feed-A { stroke: #3b82f6; background: #3b82f6; }
+.psu-dot.feed-B, .outlet-dot.feed-B, .power-line.feed-B { stroke: #f59e0b; background: #f59e0b; }
+.psu-dot.pending {
+outline: 2px solid #f59e0b; outline-offset: 1px;
+background: #f59e0b;
+}
+.power-line { stroke-width: 2.5; fill: none; opacity: .9; }
+.power-line.feed-none { stroke: #9ca3af; background: none; }
+.pdu-bar {
+border: 1px solid var(--border); border-radius: 4px;
+background: var(--faint); box-sizing: border-box;
+}
+.pdu-bar .pdu-name {
+font-size: 9px; color: var(--text-muted, #888);
+writing-mode: vertical-rl; text-orientation: mixed;
+overflow: hidden; white-space: nowrap;
+}
+.power-util-bar {
+flex: 1; height: 8px; border-radius: 4px;
+background: var(--faint); overflow: hidden; min-width: 60px;
+}
+.power-util-fill { height: 100%; border-radius: 4px; }
+/* focus mode: click a device block (or a PDU bar) — only its own cables
+   stay bright, everything else dims (the full-rack cable spaghetti stays
+   readable). Pure CSS classes toggled by the injected JS, no re-render. */
+.power-line.power-line-dim { opacity: .08; }
+[data-rack-block].block-focus { outline: 2px solid var(--focus-c, #6366f1); outline-offset: 1px; }
+[data-rack-block].block-dim { opacity: .45; }
     ''')
     ui.run_javascript('''
 if (!window.__rackDndHl) {
@@ -187,6 +225,12 @@ if (bad) face.querySelectorAll('[data-u-start]').forEach(b => {
 // childList only — the var is an inline STYLE, so no attribute loop).
 if (!window.__rackFitUJs) {
   window.__rackFitUJs = true;
+  window.__rackZoom = window.__rackZoom || 1;
+  window.__rackSetZoom = function (z) {
+    window.__rackZoom = z;
+    window.__rackFitU();
+    if (window.__rackPowerDraw) window.__rackPowerDraw();
+  };
   window.__rackFitU = function () {
     document.querySelectorAll('[data-face]').forEach(face => {
       const uSize = parseInt(face.getAttribute('data-u-size'), 10) || 42;
@@ -194,10 +238,11 @@ if (!window.__rackFitUJs) {
       if (!host) return;
       let avail;
       if (host.classList.contains('rack-equip')) {
-        // scroll-independent: distance from the pane's CONTENT top
+        // the header row is fixed: fit against the inner scroll area
+        const scroller = host.querySelector('.rack-equip-scroll') || host;
         const rel = face.getBoundingClientRect().top
-                  - host.getBoundingClientRect().top + host.scrollTop;
-        avail = host.clientHeight - rel - 10;
+                  - scroller.getBoundingClientRect().top + scroller.scrollTop;
+        avail = scroller.clientHeight - rel - 10;
       } else {
         // overview dialog: fixed overlay, use the window below the face
         avail = window.innerHeight - 28 - face.getBoundingClientRect().top;
@@ -206,19 +251,96 @@ if (!window.__rackFitUJs) {
       if (!isFinite(u) || u < 20) u = 20;
       if (u > 56) u = 56;
       u = u * 2; // v8.x: U slots twice as tall (bigger images)
+      // equip-pane zoom: scales the whole elevation (slots, blocks,
+      // gutter, PDU bars all read --rack-u-px); device images are
+      // 'auto 100%' so they follow the U height and keep their ratio
+      u = Math.round(u * (window.__rackZoom || 1));
+      if (u < 8) u = 8;
+      if (u > 320) u = 320;
       host.style.setProperty('--rack-u-px', u);
     });
   };
-  window.addEventListener('resize', () => window.__rackFitU());
+  window.addEventListener('resize', () => {
+    window.__rackFitU();
+    if (window.__rackPowerDraw) window.__rackPowerDraw();
+  });
   let __fitRaf = 0;
   new MutationObserver(() => {
     if (__fitRaf) return;
     __fitRaf = requestAnimationFrame(() => {
       __fitRaf = 0;
       window.__rackFitU();
+      if (window.__rackPowerDraw) window.__rackPowerDraw();
     });
   }).observe(document.body, {childList: true, subtree: true});
   window.__rackFitU();
+}
+// power cables: draw one SVG line per connection between its PSU dot and
+// its outlet dot, inside the [data-power-overlay] svg of the row carrying
+// data-power-lines='[{psu, outlet, feed}]'. Re-run after every rebuild
+// (the observer above) and on resize. No Quasar class selectors — only
+// data-testid / data-* attributes (ui_kit conventions).
+if (!window.__rackPowerJs) {
+  window.__rackPowerJs = true;
+  window.__rackPowerDraw = function () {
+    document.querySelectorAll('[data-power-overlay]').forEach(svg => {
+      const row = svg.closest('[data-power-lines]');
+      if (!row) return;
+      let lines = [];
+      try { lines = JSON.parse(row.getAttribute('data-power-lines') || '[]'); }
+      catch (e) { lines = []; }
+      const r = svg.getBoundingClientRect();
+      while (svg.firstChild) svg.removeChild(svg.firstChild);
+      lines.forEach(l => {
+        const a = document.querySelector('[data-testid="' + l.psu + '"]');
+        const b = document.querySelector('[data-testid="' + l.outlet + '"]');
+        if (!a || !b) return;
+        const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+        const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+        line.setAttribute('x1', ra.left + ra.width / 2 - r.left);
+        line.setAttribute('y1', ra.top + ra.height / 2 - r.top);
+        line.setAttribute('x2', rb.left + rb.width / 2 - r.left);
+        line.setAttribute('y2', rb.top + rb.height / 2 - r.top);
+        line.setAttribute('class', 'power-line feed-' + (l.feed || 'none'));
+        line.setAttribute('data-power-line', l.psu + '>' + l.outlet);
+        // focus mode (window.__rackFocusDev): dim every cable that does
+        // NOT belong to the focused device or PDU
+        const focus = window.__rackFocusDev || 0;
+        if (focus && l.dev != focus && l.pdu != focus) {
+          line.classList.add('power-line-dim');
+        }
+        svg.appendChild(line);
+      });
+    });
+  };
+  // focus mode: one delegated click listener — click a [data-rack-block]
+  // (device block or PDU bar) to highlight ONLY its cables, click it again
+  // (or click empty space) to clear. Dot clicks (psu/outlet/remove) are
+  // ignored so cabling gestures don't toggle the focus.
+  if (!window.__rackFocusClick) {
+    window.__rackFocusClick = true;
+    document.addEventListener('click', e => {
+      if (e.target.closest('[data-testid^="psu-"]') ||
+          e.target.closest('[data-testid^="outlet-"]') ||
+          e.target.closest('[data-testid^="pdu-remove-"]')) return;
+      const blk = e.target.closest('[data-rack-block]');
+      const cur = window.__rackFocusDev || 0;
+      const next = blk ? (parseInt(blk.getAttribute('data-rack-block')) || 0) : 0;
+      window.__rackFocusDev = (next && next === cur) ? 0 : next;
+      document.querySelectorAll('[data-rack-block]').forEach(b => {
+        const bid = b.getAttribute('data-rack-block');
+        const focused = window.__rackFocusDev && bid === String(window.__rackFocusDev);
+        b.classList.toggle('block-focus', !!focused);
+        b.classList.toggle('block-dim', !!window.__rackFocusDev && !focused);
+        // a focused PDU is outlined in ITS feed color (A blue / B orange)
+        const feed = b.getAttribute('data-feed') || '';
+        b.style.setProperty('--focus-c',
+          focused ? (feed === 'A' ? '#3b82f6' : feed === 'B' ? '#f59e0b' : '#6366f1')
+                  : '');
+      });
+      if (window.__rackPowerDraw) window.__rackPowerDraw();
+    });
+  }
 }
     ''')
 
@@ -243,6 +365,9 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
     # of the stock cards), passed by dcim_content's partials
     state = state if state is not None else {}
     dragged: dict = {'id': None, 'height': 1, 'racked': False}
+    # pending power connection: click a PSU dot, then an outlet dot
+    pending: dict = {'psu': None,
+                     'cables': bool(app.storage.user.get('dcim-equip-cables', True))}
     # Dark text on a translucent white pill: readable on the flat accent
     # background AND on top of a device photo.
     _TAG = ('color:#111;background:rgba(255,255,255,.85);border-radius:3px;'
@@ -266,17 +391,64 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
             dialog = None
             _stack.enter_context(
                 ui.column().classes('rack-equip w-full gap-3').style(
-                    'height:100%;overflow-y:auto;padding:2px 4px;'))
+                    'height:100%;overflow:hidden;display:flex;flex-direction:column;padding:2px 4px;'))
         else:
             _stack.enter_context(_dialog_scope())
             dialog = _stack.enter_context(ui_kit.dialog())
             _stack.enter_context(
                 ui.column().classes('login-card gap-3')
                 .style('min-width:1060px;max-width:1240px'))
-        with ui.row().classes('items-center gap-2'):
+        with ui.row().classes('items-center gap-2 w-full shrink-0'):
             ui_kit.icon('view_module', size='1.2rem').classes('text-muted')
             ui.label(rack['name']).classes('section-title')
             _owner_cell(rack)
+            ui.element('div').style('flex:1')
+
+            def _set_cables(v) -> None:
+                pending['cables'] = bool(v)
+                from core.database import set_ui_pref
+                set_ui_pref('dcim-equip-cables', bool(v))
+                elevation.refresh()
+
+            ui_kit.switch(t('dcim.power.show_cables'),
+                          value=pending.get('cables', True),
+                          testid='equip-cables-toggle') \
+                .on_value_change(lambda e: _set_cables(e.value))
+            # zoom of the elevation: scales --rack-u-px (100% = fit the
+            # pane height); device images keep their aspect ratio.
+            # Persisted per user in ui-prefs (dcim-equip-zoom), like the
+            # Carte/Plan/Equiper modes.
+            _z0 = float(app.storage.user.get('dcim-equip-zoom',
+                                            state.get('equip_zoom', 1.0)))
+
+            def _set_zoom(z: float) -> None:
+                z = max(0.25, min(4.0, round(z, 4)))
+                state['equip_zoom'] = z
+                from core.database import set_ui_pref
+                set_ui_pref('dcim-equip-zoom', z)
+                _zlabel.set_text(f"{int(round(z * 100))}%")
+                ui.run_javascript(
+                    f"window.__rackSetZoom && window.__rackSetZoom({z})")
+
+            _zlabel = ui_kit.tag(
+                ui.label(f"{int(round(_z0 * 100))}%"),
+                testid='equip-zoom-label').classes('text-xs text-muted')
+            ui_kit.button(icon='zoom_out', testid='equip-zoom-out',
+                          on_click=lambda: _set_zoom(
+                              float(state.get('equip_zoom', 1.0)) / 1.25)) \
+                .props('flat dense round size=sm') \
+                .tooltip(t('dcim.equip.zoom_out'))
+            ui_kit.button(icon='zoom_in', testid='equip-zoom-in',
+                          on_click=lambda: _set_zoom(
+                              float(state.get('equip_zoom', 1.0)) * 1.25)) \
+                .props('flat dense round size=sm') \
+                .tooltip(t('dcim.equip.zoom_in'))
+            ui_kit.button(icon='fit_screen', testid='equip-zoom-fit',
+                          on_click=lambda: _set_zoom(1.0)) \
+                .props('flat dense round size=sm') \
+                .tooltip(t('dcim.equip.zoom_fit'))
+            ui.run_javascript(
+                f"window.__rackSetZoom && window.__rackSetZoom({_z0})")
 
         def _drop(u: int) -> None:
             # The U the block is dropped on becomes its TOP U, clamped to
@@ -322,6 +494,88 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
         @ui.refreshable
         def elevation() -> None:
             occ = _fetch(f"/dcim/racks/{rack['id']}/occupancy")
+            power = _fetch(f"/dcim/racks/{rack['id']}/power") or {}
+            power_pdus = power.get('pdus', [])
+            power_conns = power.get('connections', [])
+            conn_by_psu = {(c['device_id'], c['psu_index']): c
+                           for c in power_conns}
+            conn_by_outlet = {(c['pdu_id'], c['outlet_index']): c
+                              for c in power_conns}
+            pdu_by_id = {p['device_id']: p for p in power_pdus}
+
+            def _on_psu(dev_id: int, psu_idx: int) -> None:
+                if not admin:
+                    return
+                c = conn_by_psu.get((dev_id, psu_idx))
+                if c is not None:  # connected: click unplugs
+                    if _call('delete', f"/dcim/power-connections/{c['id']}"):
+                        notify(t('dcim.power.link_deleted'), type='positive')
+                        pending['psu'] = None
+                        elevation.refresh()
+                    return
+                pending['psu'] = (dev_id, psu_idx)  # first click: arm
+                elevation.refresh()
+
+            def _on_outlet(pdu_id: int, outlet_idx: int) -> None:
+                if not admin:
+                    return
+                c = conn_by_outlet.get((pdu_id, outlet_idx))
+                if c is not None:  # connected: click unplugs
+                    if _call('delete', f"/dcim/power-connections/{c['id']}"):
+                        notify(t('dcim.power.link_deleted'), type='positive')
+                        elevation.refresh()
+                    return
+                if pending.get('psu'):  # second click: connect
+                    dev_id, psu_idx = pending['psu']
+                    ok = _call('post', '/dcim/power-connections', json={
+                        'rack_id': rack['id'], 'pdu_id': pdu_id,
+                        'outlet_index': outlet_idx, 'device_id': dev_id,
+                        'psu_index': psu_idx})
+                    if ok:
+                        notify(t('dcim.power.link_created'),
+                               type='positive')
+                        pending['psu'] = None
+                        elevation.refresh()
+                else:
+                    notify(t('dcim.power.hint'), type='info')
+
+            def _pdu_bars(side: str) -> None:
+                """One vertical bar per rear 0U PDU of this side, with one
+                clickable outlet dot per outlet."""
+                for pdu in power_pdus:
+                    if pdu.get('side') != side:
+                        continue
+                    n = pdu.get('outlet_count') or 0
+                    with ui.column().classes(
+                            'pdu-bar gap-1 items-center p-1') \
+                            .style('width:30px;flex:none;'
+                                   f'height:calc(var(--rack-u-px,40)*'
+                                   f'{u_size}px);') as bar:
+                        ui_kit.tag(bar, testid=f"pdu-bar-{pdu['device_id']}")
+                        bar.props[f'data-rack-block'] = str(pdu['device_id'])
+                        bar.props[f'data-feed'] = pdu.get('feed') or ''
+                        _pn = pdu.get('hostname') or f"PDU {pdu['device_id']}"
+                        if pdu.get('max_power_w') is not None:
+                            bar.tooltip(t('dcim.power.pdu_max_tip').format(
+                                name=_pn, feed=pdu.get('feed') or '—',
+                                max=round(pdu['max_power_w'])))
+                        else:
+                            bar.tooltip(t('dcim.power.pdu_label').format(
+                                name=_pn, feed=pdu.get('feed') or '—'))
+                        ui.label(_pn).classes('pdu-name')
+                        for oi in range(1, n + 1):
+                            c = conn_by_outlet.get((pdu['device_id'], oi))
+                            cls = (f"feed-{c['feed']}" if c and c.get('feed')
+                                   else ('feed-none' if c else 'free'))
+                            dot = ui_kit.tag(ui.element('div'),
+                                             testid=f"outlet-{pdu['device_id']}-{oi}")
+                            dot.classes(f'outlet-dot {cls}'
+                                        + (' clickable' if admin else ''))
+                            dot.tooltip(t('dcim.tip.outlet').format(n=oi))
+                            if admin:
+                                dot.on('click',
+                                       lambda _p=pdu['device_id'], _o=oi:
+                                       _on_outlet(_p, _o))
             devices = _fetch_cached(cache, '/dcim/devices')
             racked = {d['id']: d for d in devices
                       if d.get('rack_id') == rack['id']}
@@ -374,6 +628,20 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
             for o in occ['occupied']:
                 for u in range(o['start'], o['end'] + 1):
                     cover[u] = o
+            # rear blocks (PDUs mounted at a U on the rear face, no side):
+            # merged over the mirrored front cover for the rear column only
+            rear_cover = {}
+            for p in power_pdus:
+                st = p.get('rack_position_start')
+                if st is None or p.get('side'):
+                    continue
+                d = racked.get(p['device_id']) or {}
+                h = heights.get(d.get('device_model_id'), 1)
+                end = st + h - 1
+                for uu in range(st, end + 1):
+                    rear_cover[uu] = {'device_id': p['device_id'],
+                                      'hostname': p.get('hostname'),
+                                      'start': st, 'end': end}
 
             # v8.x fluid width (NetBox-style): the row fills the pane and
             # wraps below when too narrow. The facade/rear elevation columns
@@ -382,28 +650,49 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
             # (background 'auto 100%', centered) so they keep their natural
             # aspect ratio inside the wide slots. The stock cards column
             # flexes to take ALL the remaining width.
+            lines = ([{'psu': f"psu-{c['device_id']}-{c['psu_index']}",
+                       'outlet': f"outlet-{c['pdu_id']}-{c['outlet_index']}",
+                       'feed': c.get('feed') or '',
+                       'dev': c['device_id'], 'pdu': c['pdu_id']}
+                      for c in power_conns]
+                     if pending.get('cables', True) else [])
             with ui.row().classes('gap-3 items-start w-full rack-equip-row') \
-                    .style('flex-wrap:wrap;'):
+                    .style('flex-wrap:wrap;position:relative;') as _row:
+                _row.props['data-power-lines'] = json.dumps(
+                    lines, separators=(',', ':'))
+                # SVG overlay the cables are drawn into by __rackPowerDraw
+                ui.html('<svg data-power-overlay '
+                        'style="position:absolute;inset:0;width:100%;'
+                        'height:100%;pointer-events:none;z-index:6;">'
+                        '</svg>')
                 for face in ('front', 'rear'):
                     with ui.column().classes('gap-0 p-0 rack-equip-face') \
-                            .style('flex:1 1 300px;min-width:210px;'
-                                   'max-width:520px;'):
+                            .style('flex:0 0 auto;'
+                                   # width follows the U height so the zoom
+                                   # scales the whole elevation: 40px/U ->
+                                   # 300px wide, exactly the old flex basis
+                                   'width:calc(var(--rack-u-px,40)*7.5px);'
+                                   'min-width:180px;'):
                         ui.label(t(f'dcim.face.{face}')) \
                             .classes('text-xs text-muted mb-1')
                         occ_attr = ','.join(
                             f"{o['start']}-{o['end']}" for o in occ['occupied'])
+                        cv = cover if face == 'front' \
+                            else {**cover, **rear_cover}
                         with ui.row().classes(
                                 'gap-1 items-start no-wrap w-full') \
                                 .props(f'data-face="{face}" '
                                        f'data-u-size="{u_size}"'
                                        + (f' data-occupied="{occ_attr}"'
                                           if occ_attr else '')):
+                            if face == 'rear':
+                                _pdu_bars('left')
                             with ui.column().classes('gap-0 p-0') \
                                     .style('flex:1 1 auto;min-width:180px;'):
                                 u = u_size
                                 while u >= 1:
-                                    if u in cover:
-                                        o = cover[u]
+                                    if u in cv:
+                                        o = cv[u]
                                         h = o['end'] - o['start'] + 1
                                         d = racked.get(o['device_id']) or {}
                                         mid = d.get('device_model_id')
@@ -450,6 +739,7 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                                                        f'data-u-end="{o["end"]}"') \
                                                 .style(f'{bg};border:1px solid var(--border);'
                                                        f'box-sizing:border-box;'
+                                                       'position:relative;'
                                                        # v8.x: U height is the CSS var
                                                        # --rack-u-px (default U_PX),
                                                        # re-fitted by __rackFitU to the
@@ -457,6 +747,55 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                                                        f'height:calc(var(--rack-u-px,40)*{h}px);'
                                                        'overflow:hidden') \
                                                 as block:
+                                            # power dots on the block's bottom-right,
+                                            # on the REAR face only (PSUs and PDU
+                                            # outlets both live at the back):
+                                            # PSU dots on mirrored device blocks,
+                                            # outlet dots on rear PDU blocks
+                                            if face == 'rear':
+                                                if (dm or {}).get('category') == 'pdu':
+                                                    n_dots = (dm.get('outlet_count')
+                                                              or 0) if dm else 0
+                                                    kind, prefix = 'outlet', 'outlet'
+                                                else:
+                                                    n_dots = (dm.get('power_supplies')
+                                                              or 1) if dm else 1
+                                                    kind, prefix = 'psu', 'psu'
+                                            else:
+                                                n_dots = 0
+                                            if n_dots:
+                                                with ui.element('div').style(
+                                                        'position:absolute;'
+                                                        'right:2px;bottom:2px;'
+                                                        'display:flex;gap:2px;'):
+                                                    for di in range(1, n_dots + 1):
+                                                        if kind == 'psu':
+                                                            c = conn_by_psu.get(
+                                                                (o['device_id'], di))
+                                                        else:
+                                                            c = conn_by_outlet.get(
+                                                                (o['device_id'], di))
+                                                        cls = (f"feed-{c['feed']}"
+                                                               if c and c.get('feed')
+                                                               else ('feed-none'
+                                                                     if c else 'free'))
+                                                        if kind == 'psu' and pending['psu'] == (o['device_id'], di):
+                                                            cls += ' pending'
+                                                        dot = ui_kit.tag(
+                                                            ui.element('div'),
+                                                            testid=f"{prefix}-{o['device_id']}-{di}")
+                                                        dot.classes(
+                                                            f'{kind}-dot {cls}'
+                                                            + (' clickable' if admin else ''))
+                                                        dot.tooltip(t(
+                                                            f'dcim.tip.{kind}').format(n=di))
+                                                        if admin:
+                                                            if kind == 'psu':
+                                                                dot.on('click',
+                                                                       lambda _d=o['device_id'], _i=di: _on_psu(_d, _i))
+                                                            else:
+                                                                dot.on('click',
+                                                                       lambda _d=o['device_id'], _i=di: _on_outlet(_d, _i))
                                             # NetBox-style: with a device IMAGE,
                                             # NO text overlay on the block —
                                             # the image alone fills the U span
@@ -481,6 +820,7 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                                                     if model_txt:
                                                         ui.label(model_txt) \
                                                             .classes('text-xs')
+                                        block.props[f'data-rack-block'] = str(o['device_id'])
                                         if admin:
                                             block.props('draggable') \
                                                 .style('cursor:grab;user-select:none')
@@ -507,6 +847,8 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                                             slot.on('drop',
                                                     lambda _u=u: _drop(_u))
                                         u -= 1
+                            if face == 'rear':
+                                _pdu_bars('right')
                             # U-number GUTTER, rendered ONCE between the
                             # front and rear elevations (not on each face):
                             # one cell per U, same U_PX height, so each number
@@ -536,12 +878,35 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                                                        'box-sizing:border-box;')
 
                 with ui.column().classes('gap-2 rack-equip-stock') \
-                        .style('flex:1 1 320px;min-width:280px;'):
+                        .style('flex:1 1 240px;min-width:200px;'):
                     used = sum(o['end'] - o['start'] + 1
                                for o in occ['occupied'])
                     ui.label(t('dcim.occupancy').format(used=used, total=u_size))
                     ui.label(t('dcim.col.status') + ': ' + rack['status']) \
                         .classes('text-xs text-muted')
+
+                    # -- cabling controls only: the electrical MANAGEMENT
+                    # (feeds A/B + sources, rack max power, PDU add/remove,
+                    # connections list) now lives in the right props
+                    # panel's 'Électricité' tab. Here the elevations keep
+                    # the GRAPHICAL cabling (PSU dots -> outlet dots) and
+                    # its show/hide switch --
+                    ui.element('div').classes('divider my-1')
+                    with ui_kit.tag(ui.row().classes(
+                            'items-center gap-2 w-full'),
+                            testid='power-card'):
+                        ui_kit.icon('cable', size='1rem') \
+                            .classes('text-muted')
+                        # the show/hide cables switch lives ONLY in the
+                        # fixed header (equip-cables-toggle), next to the
+                        # zoom — not duplicated down here
+                        ui.label(t('dcim.power.show_cables')) \
+                            .classes('text-xs text-muted ml-auto')
+                    ui.label(t('dcim.power.focus_hint')) \
+                        .classes('text-xs text-muted')
+                    if admin:
+                        ui.label(t('dcim.power.hint')) \
+                            .classes('text-xs text-muted')
 
                     # Rack model photos (front/rear) when uploaded.
                     ratts = _fetch('/dcim/attachments', params={
@@ -681,7 +1046,10 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                         _zone_ref['refresh'] = zone.refresh
                         zone()
 
-        elevation()
+        # the elevation + stocks scroll UNDER the fixed header row
+        with ui.column().classes('rack-equip-scroll w-full') \
+                .style('flex:1;min-height:0;overflow-y:auto;overflow-x:auto;'):
+            elevation()
         if admin:
             ui.label(t('dcim.drag.hint')).classes('text-xs text-muted')
         if dialog is not None:
@@ -690,6 +1058,104 @@ def rack_visual(_dialog_scope, _rack_dialog, admin, cache,
                     .props('no-caps').classes('button button-secondary')
     if dialog is not None:
         dialog.open()
+
+
+def _add_pdu_dialog(rack: dict, cache: dict, on_done,
+                    pdu: dict | None = None) -> None:
+    """Add a rear 0U PDU to a rack (from the equip pane's power card), or
+    EDIT an existing PDU when ``pdu`` (a full device dict) is given:
+    hostname, rear side, feed and rated max power are editable — the
+    model is fixed at creation. The backend validates face/side/feed
+    (feed only on category 'pdu')."""
+    editing = pdu is not None
+    models = [m for m in (_fetch_cached(cache, '/dcim/device-models') or [])
+              if (m.get('category') or '') == 'pdu']
+    if not models:
+        notify(t('dcim.power.no_pdu_model'), type='warning')
+        return
+    srcs = {s_['side']: s_ for s_ in (
+        _fetch('/dcim/room-power-sources',
+               params={'room_id': rack['room_id']}) or [])}
+    if not srcs and not editing:
+        # a PDU plugs into a room power source: none defined -> no PDU
+        notify(t('dcim.power.no_room_source'), type='warning')
+        return
+    feed_opts = {}
+    for _sd in ('A', 'B'):
+        _s = srcs.get(_sd)
+        if not _s:
+            continue  # only sides WITH a defined source are offered
+        _lbl = _s.get('label') or t('dcim.feed.' + _sd)
+        feed_opts[_sd] = (
+            f"{_lbl} ({t('dcim.source.type.' + (_s.get('type') or 'primary'))}"
+            f" · {t('dcim.source.supply.' + (_s.get('supply') or 'ac'))})")
+    if editing:
+        # the PDU's current feed must stay selectable even if its source
+        # was deleted meanwhile (edit mode must not be locked out)
+        _pf = pdu.get('feed')
+        if _pf and _pf not in feed_opts:
+            feed_opts[_pf] = t('dcim.feed.' + _pf)
+    if not feed_opts:
+        feed_opts = {'A': t('dcim.feed.A'), 'B': t('dcim.feed.B')}
+    dlg = EditDialog(
+        t('dcim.power.edit_pdu_title').format(
+            name=pdu.get('hostname') or pdu['id'])
+        if editing
+        else t('dcim.power.add_pdu_title').format(rack=rack['name']))
+    model = dlg.select(
+        t('dcim.power.model'),
+        {m['id']: f"{m['brand']} {m['model_name']} "
+                  f"({t('dcim.power.outlets').format(n=m.get('outlet_count') or 0)})"
+         for m in models},
+        (pdu.get('device_model_id') if editing else None) or models[0]['id'],
+        required=True)
+    if editing:
+        model.disable()  # the model is fixed at creation
+    hostname = dlg.text(t('dcim.col.hostname'),
+                        pdu.get('hostname') if editing else None,
+                        required=True, testid='pdu-hostname')
+    side = dlg.select(t('dcim.col.side'),
+                      {'left': t('dcim.side.left'),
+                       'right': t('dcim.side.right')},
+                      (pdu.get('side') if editing else None) or 'left',
+                      required=True)
+    feed = dlg.select(t('dcim.col.feed'), feed_opts,
+                      (pdu.get('feed') if editing else None)
+                      or next(iter(feed_opts)),
+                      required=True, testid='pdu-feed')
+    max_power = dlg.number(t('dcim.col.max_power_w'),
+                           pdu.get('max_power_w') if editing else None,
+                           min=0, step=50, testid='pdu-max-power')
+
+    def _save():
+        if editing:
+            payload = {'hostname': hostname.value, 'side': side.value,
+                       'feed': feed.value, 'max_power_w': max_power.value}
+            if _call('patch', f"/dcim/devices/{pdu['id']}", json=payload):
+                dlg.close()
+                push_edit('patch', f"/dcim/devices/{pdu['id']}", {
+                    'hostname': pdu.get('hostname'), 'side': pdu.get('side'),
+                    'feed': pdu.get('feed'),
+                    'max_power_w': pdu.get('max_power_w')})
+                notify(t('dcim.saved'), type='positive')
+                on_done()
+            return
+        payload = {'device_model_id': model.value,
+                   'hostname': hostname.value,
+                   'rack_id': rack['id'], 'face': 'rear',
+                   'side': side.value, 'feed': feed.value,
+                   'status': 'active', 'max_power_w': max_power.value}
+        created = _write('post', '/dcim/devices', json=payload)
+        if created:
+            dlg.close()
+            notify(t('dcim.power.pdu_added'), type='positive')
+            push_remove(f"/dcim/devices/{created['id']}")
+            on_done()
+
+    dlg.track(model, hostname, side, feed, max_power)
+    dlg.footer(_save,
+               save_label=t('common.save') if editing else t('common.create'))
+    dlg.open()
 
 
 def _rack_dialog(rack: dict) -> None:
@@ -709,6 +1175,8 @@ def _rack_dialog(rack: dict) -> None:
                            rack.get('owner_tenant_id'))
     cost = dlg.number(t('dcim.col.cost'),
                       rack.get('acquisition_cost'))
+    max_power = dlg.number(t('dcim.col.max_power_w'),
+                           rack.get('max_power_w'), min=0, step=50)
     # SPATIAL properties (position, front-face rotation) are NOT in the
     # form: the plan owns them with an immediate save (drag, nudge
     # arrows, double-click to rotate) — one rule, no dual semantics.
@@ -719,7 +1187,8 @@ def _rack_dialog(rack: dict) -> None:
                    'owner_type': owner.value,
                    'owner_tenant_id': int(tenant_id.value)
                    if owner.value == 'tenant' else None,
-                   'acquisition_cost': cost.value}
+                   'acquisition_cost': cost.value,
+                   'max_power_w': max_power.value}
         if _call('patch', f"/dcim/racks/{rack['id']}", json=payload):
             dlg.close()
             notify(t('dcim.saved'), type='positive')
@@ -727,9 +1196,10 @@ def _rack_dialog(rack: dict) -> None:
                 'name': rack['name'], 'status': rack['status'],
                 'owner_type': rack.get('owner_type', 'operator'),
                 'owner_tenant_id': rack.get('owner_tenant_id'),
-                'acquisition_cost': rack.get('acquisition_cost')})
+                'acquisition_cost': rack.get('acquisition_cost'),
+                'max_power_w': rack.get('max_power_w')})
 
-    dlg.track(name, status, owner, tenant_id, cost)
+    dlg.track(name, status, owner, tenant_id, cost, max_power)
     dlg.footer(_save)
     dlg.open()
 
@@ -757,6 +1227,7 @@ def _add_rack_dialog(_site_label, cache, state,
          'tenant': t('dcim.owner.tenant')}, 'operator')
     tenant_id = dlg.number(t('dcim.col.tenant_id'))
     cost = dlg.number(t('dcim.col.cost'))
+    max_power = dlg.number(t('dcim.col.max_power_w'), None, min=0, step=50)
     # Plan position (meters): prefilled by the room plan RIGHT-CLICK
     # (the clicked spot); the backend validates bounds/overlap.
     x_m = dlg.number(t('dcim.col.x_m'),
@@ -825,6 +1296,7 @@ def _add_rack_dialog(_site_label, cache, state,
                    'owner_tenant_id': int(tenant_id.value)
                    if owner.value == 'tenant' else None,
                    'acquisition_cost': cost.value,
+                   'max_power_w': max_power.value,
                    'x_m': px, 'y_m': py}
         created = _write('post', '/dcim/racks', json=payload)
         if created:
@@ -835,7 +1307,7 @@ def _add_rack_dialog(_site_label, cache, state,
             push_remove(f"/dcim/racks/{created['id']}")
 
     dlg.track(room, model, name, status, owner, tenant_id,
-              cost, x_m, y_m)
+              cost, max_power, x_m, y_m)
     dlg.footer(_save, save_label=t('common.create'))
     dlg.open()
 

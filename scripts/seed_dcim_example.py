@@ -92,7 +92,6 @@ def main() -> None:
         # geocodes it to pin the room on /dcim/sites's map.
         room = call("POST", "/dcim/rooms", {"site_id": site["id"],
                                             "name": "Salle A1",
-                                            "kind": "datacenter",
                                             "address": "ZAC des Serveurs, 69100 Villeurbanne",
                                             "width_m": 8.0,
                                             "length_m": 12.0,
@@ -100,7 +99,6 @@ def main() -> None:
         print(f"room created: {room['name']}")
     dc_room = call("POST", "/dcim/rooms", {"site_id": site["id"],
                                            "name": "Local Technique 2",
-                                           "kind": "room",
                                            "width_m": 4.0,
                                            "length_m": 5.0,
                                            "height_m": 2.8})
